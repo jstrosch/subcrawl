@@ -6,7 +6,7 @@ from io import StringIO
 from urllib.parse import urlparse
 
 import requests
-from pymisp import ExpandedPyMISP, MISPAttribute, MISPEvent, MISPObject
+from pymisp import PyMISP, MISPAttribute, MISPEvent, MISPObject
 from utils import SubCrawlColors, SubCrawlHelpers
 from .default_storage import DefaultStorage
 
@@ -22,7 +22,7 @@ class MISPStorage(DefaultStorage):
         self.logger = logger
 
     def load_scraped_domains(self):
-        misp = ExpandedPyMISP(SubCrawlHelpers.get_config(self.cfg, "misp", "misp_url"), SubCrawlHelpers.get_config(self.cfg, "misp", "misp_api_key"), False)
+        misp = PyMISP(SubCrawlHelpers.get_config(self.cfg, "misp", "misp_url"), SubCrawlHelpers.get_config(self.cfg, "misp", "misp_api_key"), False)
 
         domains = set()
         domain_event = None
@@ -37,7 +37,7 @@ class MISPStorage(DefaultStorage):
         return domains
 
     def store_result(self, result_data):
-        misp = ExpandedPyMISP(SubCrawlHelpers.get_config(self.cfg, "misp", "misp_url"), SubCrawlHelpers.get_config(self.cfg, "misp", "misp_api_key"), False)
+        misp = PyMISP(SubCrawlHelpers.get_config(self.cfg, "misp", "misp_url"), SubCrawlHelpers.get_config(self.cfg, "misp", "misp_api_key"), False)
 
         domain_event = None
         if SubCrawlHelpers.get_config(self.cfg, "misp", "domain_event") != 0:
@@ -139,8 +139,6 @@ class MISPStorage(DefaultStorage):
                                     jarm_obj.add_attribute("jarm", value=str(url_content["modules"][module]["fingerprint"]))
                                     misp.add_object(event, jarm_obj)
                                     jarm_added = True
-                                elif module == "SDhashProcessing":
-                                    obj.add_attribute('sdhash', value=str(url_content["modules"][module]["sdhash"]))
                                 elif module == "TLSHProcessing":
                                     obj.add_attribute('tlsh', value=str(url_content["modules"][module]["tlsh"]))
                                 elif module == "YARAProcessing":

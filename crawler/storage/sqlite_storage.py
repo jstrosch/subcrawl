@@ -90,10 +90,6 @@ class SqliteStorage(DefaultStorage):
                                     ext = Extension(key="jarm", value=str(url_content["modules"][module]["fingerprint"]), url=url)
                                     ext.save()
 
-                                elif module == "SDhashProcessing":
-                                    ext = Extension(key="sdhash", value=str(url_content["modules"][module]["sdhash"]), url=url)
-                                    ext.save()
-
                                 elif module == "TLSHProcessing":
                                     ext = Extension(key="tlsh", value=str(url_content["modules"][module]["tlsh"]), url=url)
                                     ext.save()

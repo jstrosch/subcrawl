@@ -123,42 +123,13 @@ The [ExternalIntel](https://github.com/jstrosch/subcrawl/blob/main/crawler/proce
 
 ![external intelligence processing module output](images/external_intel.png)
 
-#### SDHash
-
-The [SDHash](https://github.com/sdhash/sdhash) processing modue is used to calculate a similarity hash of the HTTP response. The minimum size of the content must is 512 bytes to be able to successfully calculate a hash. This is probably the most complicated processing module to install, as it requires Protobuf and depending on the target host it must be recompiled. Therefore this processing module is deactivated by default. An already compiled version can be found in crawler/processing/minisdhash/ which requires protobuf-2.5.0 and python3.6. Those binaries were compiled on an Ubuntu 18.04.5 LTS x64. Following the installation instructions:
-
-```
-# Protobuf installation
-> apt-get update
-> apt-get -y install libssl-dev libevent-pthreads-2.1-6 libomp-dev g++
-> apt-get -y install autoconf automake libtool curl make g++ unzip
-> wget https://github.com/protocolbuffers/protobuf/releases/download/v2.5.0/protobuf-2.5.0.zip
-> unzip protobuf-2.5.0.zip
-> cd protobuf-2.5.0
-> ./configure
-> make
-> sudo make install
-
-# Python3.6 installation
-> apt-get install python3.6-dev
-> sudo ldconfig
-
-# SDHash installation
-> git clone https://github.com/sdhash/sdhash.git
-> cd sdhash
-> make
-> make install
-> ldconfig
-```
-
-
 #### JARM
 
 [JARM](https://github.com/salesforce/jarm)  is a tool that fingerprints TLS connections developed by Salesforce. The JARM processing module performs a scan of the domain and returns a JARM hash with the domain to the core engine. Depending on the configuration of a web server, the TLS handshake has different properties. By calculating a hash of the attributes of this handshake, these differences can be used to track web server configurations. 
 
 #### TLSH
 
-The [TLSH](https://github.com/trendmicro/tlsh) processing module is similar to the SDHash processing module used to calculate a similarity hash. The advantage of the TLSH is, that the installation is much simpler and the input minium is smaller with 50 bytes. As most webshell logins are rather small and were the focus of our research, we activated this processing module by default.
+The [TLSH](https://github.com/trendmicro/tlsh) processing module calculates a similarity hash of the HTTP response. The minimum input size is 50 bytes. As most webshell logins are rather small and were the focus of our research, we activated this processing module by default.
 
 #### YARA
 
