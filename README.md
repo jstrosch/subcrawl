@@ -76,6 +76,16 @@ This mode is suitable if you want to quickly scan a manageable amount of domains
 python3 subcrawl.py -f urls.txt -p YARAProcessing,PayloadProcessing -s ConsoleStorage
 ```
 
+### Crawling responsibly
+
+Input URLs come from malware feeds, and some of them point at legitimate sites, such as Linux distribution mirrors. The crawler has limits so a run doesn't waste bandwidth or hammer someone's server:
+
+* `http_max_size` and `http_download_timeout` stop a download as soon as it is too large or too slow. Responses whose `Content-Length` is over the limit are skipped without downloading.
+* Links found in an open directory are followed only on the same host, and only `host_max_crawl_depth` levels deep.
+* `skip_hosts` lists domains that are never crawled (subdomains included). Add big download sites you see in your feeds.
+* `per_host_delay` spaces out requests to the same host.
+* Hosts that resolve to loopback, private or other non-public addresses are skipped, so a malicious DNS record can't point the crawler at your own network. `--allow-private` turns this off for local testing only.
+
 ## Service Mode
 
 With the service mode, a larger amount of domains can be scanned and the results saved. Based on the selected storage module, the data can then be analyzed and evaluated in more detail. To make running the service mode as easy as possible for the user, we built all the functionalities into a Docker image. In service mode, the domains to be scanned are obtained via Input modules. By default, new malware and phishing URLs are downloaded from [URLhaus](https://urlhaus.abuse.ch/) and [PhishTank](https://www.phishtank.com/) and queued for scanning. The desired processing and storage modules can be entered directly in the `config.yml`. By default, the following processing modules are activated, utilizing the SQLite storage:

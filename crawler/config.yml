@@ -14,6 +14,22 @@ crawler:
   delay_execution_time: 0
   http_download_timeout: 60
   http_max_size: 26214400
+  # Seconds between requests to the same host.
+  per_host_delay: 1
+  # Never crawl loopback, private or other non-public addresses (--allow-private overrides).
+  allow_private_targets: False
+  # Hosts never crawled, matched by domain suffix: big legitimate download sites.
+  skip_hosts:
+    - kernel.org
+    - ubuntu.com
+    - debian.org
+    - fedoraproject.org
+    - centos.org
+    - archlinux.org
+    - archive.org
+    - github.com
+    - githubusercontent.com
+    - sourceforge.net
   processing_modules:
     - ClamAVProcessing
     - JARMProcessing

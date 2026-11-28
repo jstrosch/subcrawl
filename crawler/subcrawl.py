@@ -5,9 +5,11 @@ import datetime
 import hashlib
 import inspect
 import io
+import ipaddress
 import json
 import os
 import re
+import socket
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
@@ -55,6 +57,8 @@ process_processing_modules = None  # used in the scraper process
 
 init_pages = []  # initial found pages by splitting the url
 crawl_pages = []  # found pages by scraping the initial urls
+host_checks = {}  # host -> reason it is blocked, or None (per scraper process)
+last_request = {}  # host -> time of the last request (per scraper process)
 
 storage_modules = []
 processing_modules = []
@@ -87,6 +91,8 @@ def main(argv):
     banner.print_banner()
 
     options = setup_args(argv)
+    if options.allow_private:
+        global_cfg["crawler"]["allow_private_targets"] = True
 
     start_time = datetime.datetime.now()
 
@@ -194,7 +200,7 @@ def main(argv):
             logger.debug("[ENGINGE] Adding EXE URL directly: " + SubCrawlHelpers.defang_url(start_url))
             if start_url not in distinct_urls:
                 distinct_urls.append(start_url)
-                domain_urls.setdefault(parsed.netloc, []).append(start_url)
+                domain_urls.setdefault(urlparse(start_url).netloc, []).append(start_url)
                 start_url = remove_url_resource(start_url)
         
         parsed = urlparse(start_url)
@@ -288,26 +294,79 @@ def scrape_manager(data):
     return original
 
 
-def scrape(start_url, s_data):
+def blocked_reason(url, cfg):
+    """Return why the URL's host must not be crawled, or None if it may be."""
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    if not host:
+        return "no host"
+    if host in host_checks:
+        return host_checks[host]
+    reason = None
+    for skip in cfg["crawler"].get("skip_hosts") or []:
+        skip = skip.lower().strip(".")
+        if host == skip or host.endswith("." + skip):
+            reason = "on skip list (" + skip + ")"
+            break
+    if reason is None and not cfg["crawler"].get("allow_private_targets"):
+        # Keep crawls off loopback, the LAN and other non-public ranges.
+        try:
+            for info in socket.getaddrinfo(host, None):
+                ip = ipaddress.ip_address(info[4][0].split("%")[0])
+                if not ip.is_global or ip.is_multicast:
+                    reason = "non-public address " + str(ip)
+                    break
+        except (socket.gaierror, UnicodeError):
+            reason = "does not resolve"
+    host_checks[host] = reason
+    return reason
+
+
+def wait_for_host(url, cfg):
+    """Sleep so requests to one host are at least per_host_delay seconds apart."""
+    host = urlparse(url).netloc
+    delay = float(cfg["crawler"].get("per_host_delay") or 0)
+    if host in last_request:
+        remaining = delay - (time.monotonic() - last_request[host])
+        if remaining > 0:
+            time.sleep(remaining)
+    last_request[host] = time.monotonic()
+
+
+def scrape(start_url, s_data, depth=0):
     try:
         scrape_domain = dict()
+        reason = blocked_reason(start_url, process_cfg)
+        if reason:
+            logger.info("[ENGINE] Skipping " + SubCrawlHelpers.defang_url(start_url) + ": " + reason)
+            return {"crawl_pages": crawl_pages, "scrape_data": json.dumps(scrape_domain)}
+        wait_for_host(start_url, process_cfg)
         request_start = datetime.datetime.now()
         logger.debug("[ENGINE] Scanning URL: " + SubCrawlHelpers.defang_url(start_url))
+        # stream=True so the size and time caps apply before the body is downloaded.
         resp = requests.get(start_url, timeout=SubCrawlHelpers.get_config(
             process_cfg, "crawler", "http_request_timeout"),
             headers=SubCrawlHelpers.get_config(process_cfg, "crawler",
                                                "headers"),
             verify=False, allow_redirects=SubCrawlHelpers.get_config(process_cfg, "crawler",
-                                               "follow_redirects"),)
+                                               "follow_redirects"), stream=True)
 
-        if resp.status_code == 200:
+        maxsize = SubCrawlHelpers.get_config(process_cfg, "crawler", "http_max_size")
+        length = resp.headers.get("Content-Length", "")
+        if resp.status_code != 200 or (length.isdigit() and int(length) > maxsize):
+            if resp.status_code == 200:
+                logger.info("[ENGINE] Skipping, larger than http_max_size: " + SubCrawlHelpers.defang_url(start_url))
+            resp.close()
+        else:
             response_size_ok = True
             size = 0
-            maxsize = SubCrawlHelpers.get_config(process_cfg, "crawler",
-                                                 "http_max_size")
             ctt = BytesIO()
 
-            for chunk in resp.iter_content(2048):
+            # read1 returns whatever has arrived (one socket read), so the time cap is
+            # checked at least every http_request_timeout seconds, even on a slow drip.
+            while True:
+                chunk = resp.raw.read1(65536, decode_content=True)
+                if not chunk:
+                    break
                 size += len(chunk)
                 ctt.write(chunk)
                 current_time = datetime.datetime.now()
@@ -317,7 +376,7 @@ def scrape(start_url, s_data):
                                                    "http_download_timeout"):
                     resp.close()
                     response_size_ok = False
-                    logger.debug("[ENGINE] Response too large or download timeout: " + start_url)
+                    logger.info("[ENGINE] Stopped download, too large or too slow: " + SubCrawlHelpers.defang_url(start_url))
                     break
 
             if response_size_ok:
@@ -337,17 +396,21 @@ def scrape(start_url, s_data):
                     and any(partial in title.get_text().lower() for partial in \
                         SubCrawlHelpers.get_config(process_cfg, "crawler", "opendir_title")):
 
-                    for link in bs.find_all('a'):
+                    max_depth = SubCrawlHelpers.get_config(process_cfg, "crawler", "host_max_crawl_depth")
+                    links = bs.find_all('a') if depth < max_depth else []
+                    for link in links:
                         if link.has_attr('href'):
                             href = link.attrs['href']
                             if href is not None and not href.startswith("?"):
                                 next_page = urljoin(start_url, href)
-
+                                # Stay on the host being crawled.
+                                if urlparse(next_page).netloc != urlparse(start_url).netloc:
+                                    continue
                                 if next_page not in crawl_pages and next_page not in init_pages \
                                     and not next_page.lower().endswith(tuple(SubCrawlHelpers.get_config(process_cfg, "crawler", "ext_exclude"))):
                                     logger.debug("[ENGINE] Discovered: " + SubCrawlHelpers.defang_url(next_page))
                                     crawl_pages.append(next_page)
-                                    scrape(next_page, s_data)                
+                                    scrape(next_page, s_data, depth + 1)                
                 else:
                     for p_module in process_processing_modules:
                         mod_res = p_module.process(start_url, content)
@@ -441,6 +504,8 @@ def setup_args(argv):
     parser.add_argument('-p', '--processing', action="store", dest="processing_modules", help="Processing modules to be executed comma separated.")
 
     parser.add_argument('-s', '--storage', action="store", dest="storage_modules", help="Storage modules to be executed comma separated.")
+
+    parser.add_argument('--allow-private', action="store_true", dest="allow_private", help="Allow crawling hosts on loopback or private addresses (testing only).")
 
     if len(argv) == 0:
         parser.print_help()

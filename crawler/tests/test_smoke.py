@@ -68,7 +68,8 @@ def test_crawl_finds_open_directory_payload_and_yara_hit(fake_site, tmp_path):
 
     result = subprocess.run(
         [sys.executable, "subcrawl.py", "-f", str(url_file),
-         "-p", "PayloadProcessing,YARAProcessing", "-s", "ConsoleStorage"],
+         "-p", "PayloadProcessing,YARAProcessing", "-s", "ConsoleStorage",
+         "--allow-private"],
         cwd=CRAWLER_DIR, capture_output=True, text=True, timeout=180,
     )
     output = result.stdout + result.stderr
