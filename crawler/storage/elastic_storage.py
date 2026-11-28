@@ -28,13 +28,16 @@ class ElasticStorage(DefaultStorage):
         self.archive_content = SubCrawlHelpers.get_config(self.cfg, 'elasticsearch', 'archive_response_content')
         self.index = SubCrawlHelpers.get_config(self.cfg, 'elasticsearch', 'index')
 
-        try:
-            self.es = Elasticsearch([{'host': SubCrawlHelpers.get_config(self.cfg, 'elasticsearch', 'host'),
-                                    'port': SubCrawlHelpers.get_config(self.cfg, 'elasticsearch', 'port'),
-                                    'index': self.index}])
-            self.es.ping()
+        url = SubCrawlHelpers.get_config(self.cfg, 'elasticsearch', 'url')
+        ca_cert = SubCrawlHelpers.get_config(self.cfg, 'elasticsearch', 'ca_cert') or None
+        api_key = os.environ.get('SUBCRAWL_ES_API_KEY') or None
+        if api_key is None:
+            self.logger.warning('[ELASTIC] SUBCRAWL_ES_API_KEY is not set; connecting without credentials')
 
-            if not self.es.indices.exists(self.index):
+        try:
+            self.es = Elasticsearch(url, api_key=api_key, ca_certs=ca_cert, request_timeout=30)
+            # Raises on a bad URL, certificate or key (ping() would only return False).
+            if not self.es.indices.exists(index=self.index):
                 self.logger.debug('[ELASTIC] Index did not exist, creating: ' + self.index)
                 self.es.indices.create(index=self.index)
 
@@ -44,7 +47,7 @@ class ElasticStorage(DefaultStorage):
                     self.logger.debug('[ELASTIC] Response content being saved, log created at: ' + self.archive_location)
             
         except Exception as e:
-            self.logger.error('[ELASTIC] Problem connecting to Elastic: ' + str(e))
+            self.logger.error('[ELASTIC] Problem connecting to Elastic at ' + str(url) + ': ' + str(e))
             raise e
 
     def load_scraped_domains(self):

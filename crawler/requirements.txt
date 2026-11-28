@@ -14,4 +14,4 @@ timeloop == 1.0.2
 yara_python == 4.5.4
 gunicorn == 27.0.1
 kafka-python == 2.3.3
-elasticsearch == 7.17.13
+elasticsearch == 9.5.1

@@ -119,7 +119,7 @@ SubCrawl comes with several processing modules. The processing modules all follo
 
 #### External Intelligence (Abuse.ch, VirusTotal)
 
-The [ExternalIntel](https://github.com/jstrosch/subcrawl/blob/main/crawler/processing/external_intel_processing.py) processing module is used to check for the presense of a URL on the URLHaus, or a payload (via SHA256 hash) on the malware Bazaar. If the value exists, the module will parse the response and print the family tag associated with it. Optionally, this module can be used to submit samples and URLs to each respective Abuse.ch service. This module depends on configuration of the appropriate API key in the external_intel section in the [primary configuration](https://github.com/jstrosch/subcrawl/blob/main/crawler/config.yml).
+The [ExternalIntel](https://github.com/jstrosch/subcrawl/blob/main/crawler/processing/external_intel_processing.py) processing module is used to check for the presense of a URL on the URLHaus, or a payload (via SHA256 hash) on the malware Bazaar. If the value exists, the module will parse the response and print the family tag associated with it. Optionally, this module can be used to submit samples and URLs to each respective Abuse.ch service. abuse.ch requires an Auth-Key for both lookups and submissions. Get one from [auth.abuse.ch](https://auth.abuse.ch/) and set it in the `ABUSECH_AUTH_KEY` environment variable (see `crawler/.env.example`); one key covers URLhaus and MalwareBazaar. Without it, the abuse.ch checks are skipped. Submissions stay off unless `submit_urlhaus` or `submit_bazaar` is set to `True` in the external_intel section of the [primary configuration](https://github.com/jstrosch/subcrawl/blob/main/crawler/config.yml).
 
 ![external intelligence processing module output](images/external_intel.png)
 
@@ -213,11 +213,13 @@ To quickly analyse results directly after scanning URLs, a well-formatted output
 
 Integration with an Elastic cluster is also available. Each URL along with it's data will be indexed as an event, this will include output from other modules such as Yara. A default dashboard has also been added to help get started using this module. Updates the _elasticsearch_ section will need to be made, this will include:
 
-* Elastic search host (default localhost)
-* Port to find elastic on (default 9200)
+* URL of the cluster (default https://localhost:9200)
+* CA certificate - path to the cluster's `http_ca.crt` (leave empty to use the system trust store)
 * Index name (default subcrawl)
 * Archive response content - this saves the HTTP response body to disk (default False)
 * Archive log location - location to save response content (default log/)
+
+SubCrawl targets Elastic 9.x with security enabled. Authenticate with an API key in the `SUBCRAWL_ES_API_KEY` environment variable, never in `config.yml`. With Docker Compose, copy `crawler/.env.example` to `crawler/.env` (git-ignored) and put the CA certificate in `crawler/certs/`, which is mounted read-only.
 
 To use this output module, provide the value *ElasticStorage* with the _-s_ argument.
 
@@ -227,7 +229,11 @@ Since the installation and configuration of MISP can be time-consuming, we imple
 
 ![SQLite UI](images/sqlite-storage.png)
 
+To browse the database without the web UI, [Datasette](https://datasette.io/) works directly on `crawler/utils/subcrawl.db`.
+
 #### MISP
+
+> **Note:** the MISP module has not been tested against a current MISP release and may need updating.
 
 [MISP](https://www.misp-project.org/) is an open-source threat intelligence platform with a flexible data model and API to store and analyze threat data. SubCrawl stores crawled data in MISP events, publishing one event per domain and adding any identified open directories as attributes. MISP also allows users to define tags for events and attributes. This is helpful for event comparison and link analyses. Since this was one of our primary research goals, we enriched the data from URLHaus when exporting SubCrawl’s output to MISP. URLHaus annotates its data using tags which can be used to identify a malware family or threat actor associated with a URL. For each open directory URL, the module queries locally-stored URLHaus data and adds URLHaus tags to the MISP event if they match. To avoid having a collection of unrelated attributes for each MISP event, we created a new MISP object for scanned URLs, called opendir-url. This ensures that related attributes are kept together, making it easier to get an overview of the data.
 

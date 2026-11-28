@@ -4,8 +4,13 @@ services:
     build: .
     ports:
       - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
     volumes:
       - "/var/log/subcrawl:/var/log/subcrawl:rw"
+      # Put the cluster's http_ca.crt here and set elasticsearch.ca_cert to certs/http_ca.crt.
+      - "./certs:/subcrawl/certs:ro"
     depends_on:
       - "kafka"
   

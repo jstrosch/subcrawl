@@ -85,16 +85,15 @@ misp:
   misp_url: https://localhost
   misp_api_key: API_KEY_GOES_HERE
   domain_event: 0
+# The Elastic API key and abuse.ch Auth-Key come from the environment (see .env.example).
 elasticsearch:
-  host: localhost
-  port: 9200
+  url: https://localhost:9200
+  ca_cert: ""  # path to the cluster's http_ca.crt; empty uses the system trust store
   index: subcrawl
   archive_response_content: False
   archive_log_location: "log/"
 external_intel:
     vt_api: <NOT SET>
-    urlhaus_api: <NOT SET>
-    bazaar_api: <NOT SET>
     submit_urlhaus: False
     submit_bazaar: False
     

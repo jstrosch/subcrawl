@@ -1,0 +1,3 @@
+# Keep secrets and local files out of the image.
+.env
+certs/

@@ -2,6 +2,7 @@
 import csv
 import io
 import logging
+import os
 from io import StringIO
 from urllib.parse import urlparse
 
@@ -27,19 +28,27 @@ class SqliteStorage(DefaultStorage):
     def store_result(self, result_data):
         # Load URLHaus tags
         url_info = dict()
-        r = requests.get(SubCrawlHelpers.get_config(self.cfg, "crawler", "urlhaus_api"), allow_redirects=True)
-        csv_data = io.StringIO(r.content.decode("utf-8"))
-        counter = 0
-        while counter < 8:
-            next(csv_data)
-            counter += 1
-
-        csv_reader = csv.DictReader(csv_data)
-        for row in csv_reader:
-            domain = urlparse(row["url"]).netloc
-            if domain not in url_info:
-                url_info[domain] = set()
-            url_info[domain].update(row["tags"].lower().split(","))
+        # A failed tag download must not stop results from being stored.
+        try:
+            auth_key = os.environ.get("ABUSECH_AUTH_KEY")
+            headers = {"Auth-Key": auth_key} if auth_key else {}
+            r = requests.get(SubCrawlHelpers.get_config(self.cfg, "crawler", "urlhaus_api"),
+                             headers=headers, timeout=30)
+            r.raise_for_status()
+            # Data rows follow comment lines; the last comment line is the header.
+            lines = r.content.decode("utf-8").splitlines()
+            start = 0
+            while start + 1 < len(lines) and lines[start + 1].startswith("#"):
+                start += 1
+            header = lines[start].lstrip("# ")
+            csv_reader = csv.DictReader([header] + [l for l in lines[start + 1:] if not l.startswith("#")])
+            for row in csv_reader:
+                domain = urlparse(row["url"]).netloc
+                if domain not in url_info:
+                    url_info[domain] = set()
+                url_info[domain].update(row["tags"].lower().split(","))
+        except Exception as e:
+            self.logger.warning("[SQLITE] Could not load URLhaus tags: " + str(e))
 
         for domain in result_data:
             tags = []
