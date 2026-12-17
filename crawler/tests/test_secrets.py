@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from processing import external_intel_processing as intel  # noqa: E402
 from storage import elastic_storage, sqlite_storage  # noqa: E402
+from utils import helpers  # noqa: E402
 
 LOG = logging.getLogger("test")
 
@@ -85,11 +86,13 @@ def test_sqlite_survives_urlhaus_fetch_failure(monkeypatch, caplog):
     def boom(*args, **kwargs):
         raise ConnectionError("offline")
 
-    monkeypatch.setattr(sqlite_storage.requests, "get", boom)
-    cfg = {"crawler": {"urlhaus_api": "https://urlhaus.example/csv"}}
+    monkeypatch.setenv("ABUSECH_AUTH_KEY", "abuse-test-key")
+    monkeypatch.setitem(helpers._urlhaus_cache, "time", None)
+    monkeypatch.setattr(helpers.requests, "get", boom)
+    cfg = {"crawler": {}}
     with caplog.at_level(logging.WARNING):
         sqlite_storage.SqliteStorage(cfg, LOG).store_result({})
-    assert "Could not load URLhaus tags" in caplog.text
+    assert "Could not download the recent export" in caplog.text
 
 
 def test_intel_failure_does_not_raise(monkeypatch):

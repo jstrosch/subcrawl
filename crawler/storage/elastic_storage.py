@@ -47,8 +47,11 @@ class ElasticStorage(DefaultStorage):
                     self.logger.debug('[ELASTIC] Response content being saved, log created at: ' + self.archive_location)
             
         except Exception as e:
-            self.logger.error('[ELASTIC] Problem connecting to Elastic at ' + str(url) + ': ' + str(e))
-            raise e
+            host = urlparse(str(url)).netloc.rpartition('@')[2]  # host:port only, never credentials or path
+            message = 'Problem connecting to Elastic at ' + host + ': ' + SubCrawlHelpers.redact(e)
+            self.logger.error('[ELASTIC] ' + message)
+            # Re-raise without the original text, which can carry the URL or key.
+            raise ConnectionError(message) from None
 
     def load_scraped_domains(self):
         return []
@@ -120,4 +123,4 @@ class ElasticStorage(DefaultStorage):
             self.logger.info('[ELASTIC] added ' + str(len(doc_list)) + ' items')
 
         except Exception as e:
-            self.logger.error('[ELASTIC] Problem adding data: ' + str(e))
+            self.logger.error('[ELASTIC] Problem adding data: ' + SubCrawlHelpers.redact(e))

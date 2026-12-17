@@ -44,19 +44,9 @@ class MISPStorage(DefaultStorage):
             domain_event = misp.get_event(SubCrawlHelpers.get_config(self.cfg, "misp", "domain_event"), pythonify=True)
 
         url_info = dict()
-        r = requests.get(SubCrawlHelpers.get_config(self.cfg, "crawler", "urlhaus_api"), allow_redirects=True)
-        csv_data = io.StringIO(r.content.decode("utf-8"))
-        counter = 0
-        while counter < 8:
-            next(csv_data)
-            counter += 1
-
-        csv_reader = csv.DictReader(csv_data)
-        for row in csv_reader:
-            domain = urlparse(row["url"]).netloc
-            if domain not in url_info:
-                url_info[domain] = set()
-            url_info[domain].update(row["tags"].lower().split(","))
+        for row in SubCrawlHelpers.fetch_urlhaus_recent(self.logger):
+            domain = urlparse(row.get("url") or "").netloc
+            url_info.setdefault(domain, set()).update((row.get("tags") or "").lower().split(","))
 
         for domain in result_data:
             tags = []

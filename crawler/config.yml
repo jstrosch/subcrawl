@@ -96,7 +96,6 @@ crawler:
     DNT: "1"
     Pragma: no-cache
     Cache-Control: no-cache
-  urlhaus_api: https://urlhaus.abuse.ch/downloads/csv_recent/
 misp:
   misp_url: https://localhost
   misp_api_key: API_KEY_GOES_HERE

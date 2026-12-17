@@ -11,6 +11,9 @@ import requests
 from kafka import KafkaConsumer, KafkaProducer
 from timeloop import Timeloop
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from utils.helpers import SubCrawlHelpers  # noqa: E402
+
 producer = KafkaProducer(bootstrap_servers=['kafka:9092'], value_serializer=lambda x: dumps(x).encode('utf-8'))
 consumer = KafkaConsumer(
     'urls',
@@ -22,7 +25,6 @@ consumer = KafkaConsumer(
     auto_commit_interval_ms=1000,
     value_deserializer=lambda x: loads(x.decode('utf-8')))
 
-URLHAUS_API = "https://urlhaus.abuse.ch/downloads/csv_recent/"
 tl = Timeloop()
 urls = set()
 
@@ -34,7 +36,7 @@ def load_urls():
         for message in consumer:
             urls.add(message.value)
     except Exception as e:
-        print(e)
+        print(SubCrawlHelpers.redact(e))
 
 
 @tl.job(interval=timedelta(seconds=300))
@@ -43,23 +45,15 @@ def urlhaus():
     if len(urls) == 0:
         load_urls()
 
-    try:
-        r = requests.get(URLHAUS_API, allow_redirects=True)
-        csv_data = io.StringIO(r.content.decode("utf-8"))
-        counter = 0
-        while counter < 8:
-            next(csv_data)
-            counter += 1
-
-        csv_reader = csv.DictReader(csv_data)
-        for row in csv_reader:
-            url = row["url"]
-            if url not in urls:
+    # Never raises; prints a redacted warning and returns [] on failure.
+    for row in SubCrawlHelpers.fetch_urlhaus_recent():
+        url = row.get("url")
+        if url and url not in urls:
+            try:
                 producer.send('urls', value=url)
                 urls.add(url)
-    except Exception as e:
-        print(e)
-        pass  # Could not download file. Try again in a few seconds.
+            except Exception as e:
+                print(SubCrawlHelpers.redact(e))
 
 
 tl.start(block=True)
