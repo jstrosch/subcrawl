@@ -111,3 +111,20 @@ def test_source_is_kept_when_a_url_is_given(env):
     meta = json.loads([c for c in env["calls"] if c["kind"] == "upload"][0]["data"]["json_data"])
     assert meta["delivery_method"] == "web_download"
     assert meta["context"]["comment"] == "from a loader; Found at hxxp://h[.]test/a.ps1 by #subcrawl"
+
+
+def test_list_shows_the_source_in_place_of_a_url(env, capsys):
+    submit.main(["add", env["src"], "--source", "stage 2 of a PS loader", "--tag", "Remcos"])
+    capsys.readouterr()
+    submit.main(["list"])
+    row = [line for line in capsys.readouterr().out.splitlines() if line.startswith("  [")][0]
+    assert row.rstrip().endswith("stage 2 of a PS loader") and "(Source)" not in row
+
+
+def test_list_columns_line_up_past_nine(env, capsys):
+    for n in range(11):
+        Candidate.create(sha256="%064x" % n, file_type="x", size=1, urls=json.dumps(["http://h.test/%d" % n]),
+                         tags=json.dumps(["exe"]))
+    submit.main(["list"])
+    rows = [line for line in capsys.readouterr().out.splitlines() if line.startswith("  [")]
+    assert len({line.index("new") for line in rows}) == 1
