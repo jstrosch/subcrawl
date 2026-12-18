@@ -18,7 +18,8 @@ class ExternalIntelProcessing(DefaultProcessing):
     bazaar_api = None
 
     vt_api_url = "https://www.virustotal.com/api/v3/files/"
-    urlhaus_api_url = "https://urlhaus-api.abuse.ch/v1/payload/"
+    urlhaus_api_url = "https://urlhaus-api.abuse.ch/v1/payload/"  # by file hash
+    urlhaus_url_api_url = "https://urlhaus-api.abuse.ch/v1/url/"   # by URL: what URLhaus is about
     bazaar_api_url = "https://mb-api.abuse.ch/api/v1/"
     TIMEOUT = 30
 
@@ -38,6 +39,7 @@ class ExternalIntelProcessing(DefaultProcessing):
         # Lookup results per SHA-256 for this process, so a file seen on
         # several hosts costs one set of API calls.
         self._cache = {}
+        self._url_cache = {}  # URL -> listed on URLhaus, once per run
 
         # One abuse.ch Auth-Key covers both URLhaus and MalwareBazaar.
         auth_key = os.environ.get("ABUSECH_AUTH_KEY") or None
@@ -77,10 +79,32 @@ class ExternalIntelProcessing(DefaultProcessing):
         if shasum not in self._cache:
             self._cache[shasum] = self._lookup(shasum, url, content, tags, "exe" in tags or "dll" in tags)
         found = self._cache[shasum]
-        if not found["matches"]:
+        matches = list(found["matches"])  # copy: the URL answer is per URL, the cache is per file
+        url_match = self._url_status(url)
+        if url_match:
+            matches.append(url_match)
+        if not matches:
             return {}
-        return {"hash": shasum, "url": url, "signature": found["signature"], "matches": found["matches"],
+        return {"hash": shasum, "url": url, "signature": found["signature"], "matches": matches,
                 "tags": tags}
+
+    def _url_status(self, url):
+        """'URLhaus URL: listed' or 'not listed' for a URL that served a payload; None if unknown."""
+        if self.urlhaus_api is None:
+            return None
+        if url not in self._url_cache:
+            try:
+                resp = requests.post(self.urlhaus_url_api_url, data={"url": url}, headers=self.auth_headers(),
+                                     timeout=self.TIMEOUT)
+                status = self._json(resp).get("query_status")
+                if status not in ("ok", "no_results"):
+                    raise RuntimeError("URLhaus answered " + str(status))
+                self._url_cache[url] = status == "ok"
+            except Exception as e:
+                self.logger.warning("[ExternalIntel] URLhaus URL lookup failed for " +
+                                    SubCrawlHelpers.defang_url(url) + ": " + str(e))
+                return None
+        return "URLhaus URL: " + ("listed" if self._url_cache[url] else "not listed")
 
     def _lookup(self, sha256, url, content, tags, is_pe):
         """Ask each configured service; one failing service doesn't lose the others."""
@@ -88,7 +112,7 @@ class ExternalIntelProcessing(DefaultProcessing):
         signatures = {}
         lookups = []
         if self.urlhaus_api is not None:
-            lookups.append(("URLhaus", lambda: self.check_urlhaus(sha256, url, tags)))
+            lookups.append(("URLhaus file", lambda: self.check_urlhaus(sha256, url, tags)))
         if self.bazaar_api is not None:
             lookups.append(("Bazaar", lambda: self.check_bazaar(sha256, url, content, tags)))
         if self.vt_api is not None and is_pe:
@@ -111,7 +135,7 @@ class ExternalIntelProcessing(DefaultProcessing):
                 matches.append(name + ": not found")
 
         # Prefer MalwareBazaar's family name, then URLhaus's.
-        signature = signatures.get("Bazaar") or signatures.get("URLhaus")
+        signature = signatures.get("Bazaar") or signatures.get("URLhaus file")
         return {"matches": matches, "signature": signature}
 
     @staticmethod

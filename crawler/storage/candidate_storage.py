@@ -52,6 +52,9 @@ class CandidateStorage(DefaultStorage):
             raise ValueError("content doesn't match its recorded SHA-256")
         url = entry["url"]
         origin = {"reached": entry.get("reached") or "unknown", "source": entry.get("source") or "unknown"}
+        for match in (entry.get("modules", {}).get("ExternalIntelProcessing") or {}).get("matches") or []:
+            if match.startswith("URLhaus URL: "):
+                origin["urlhaus"] = match[len("URLhaus URL: "):]  # listed | not listed
 
         cand = Candidate.get_or_none(Candidate.sha256 == sha256)
         if cand is not None:
@@ -91,6 +94,7 @@ class CandidateStorage(DefaultStorage):
     @staticmethod
     def _urlhaus(intel):
         for match in intel.get("matches") or []:
-            if match.startswith("URLhaus: "):
-                return match[len("URLhaus: "):]
+            for prefix in ("URLhaus file: ", "URLhaus: "):  # "URLhaus: " in results from before 19 Dec
+                if match.startswith(prefix):
+                    return match[len(prefix):]
         return None

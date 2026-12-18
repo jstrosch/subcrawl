@@ -44,8 +44,8 @@ def test_one_failing_service_keeps_the_other(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         res = _intel(monkeypatch).process("http://x.test/a.exe", PE)
     assert res["signature"] == "AgentTesla"
-    assert res["matches"] == ["Bazaar: found (AgentTesla)"]
-    assert "URLhaus lookup failed" in caplog.text
+    assert res["matches"] == ["Bazaar: found (AgentTesla)", "URLhaus URL: listed"]
+    assert "URLhaus file lookup failed" in caplog.text
 
 
 def test_http_error_is_a_failed_lookup(monkeypatch):
@@ -69,8 +69,11 @@ def test_same_file_is_looked_up_once(monkeypatch):
     proc = _intel(monkeypatch)
     first = proc.process("http://a.test/x.exe", PE)
     second = proc.process("http://b.test/y.exe", PE)
-    assert len(posts) == 2  # URLhaus + Bazaar, once
-    assert first["matches"] == ["URLhaus: not found", "Bazaar: not found"]
+    # File checks (URLhaus by hash, Bazaar) once per file; the URL check once per URL.
+    assert posts.count(intel.ExternalIntelProcessing.urlhaus_api_url) == 1
+    assert posts.count(intel.ExternalIntelProcessing.bazaar_api_url) == 1
+    assert posts.count(intel.ExternalIntelProcessing.urlhaus_url_api_url) == 2
+    assert first["matches"] == ["URLhaus file: not found", "Bazaar: not found", "URLhaus URL: not listed"]
     assert second["url"] == "http://b.test/y.exe"
 
 
@@ -126,7 +129,8 @@ def test_scan_never_submits(monkeypatch, caplog):
     assert "are ignored" in caplog.text
     proc.process("http://a.test/x.exe", PE)
     assert posts == [intel.ExternalIntelProcessing.urlhaus_api_url,
-                     intel.ExternalIntelProcessing.bazaar_api_url]  # lookups only
+                     intel.ExternalIntelProcessing.bazaar_api_url,
+                     intel.ExternalIntelProcessing.urlhaus_url_api_url]  # lookups only
 
 
 @pytest.mark.parametrize("answer", ["no_api_key", "unknown_auth_key", "illegal_hash", None])
@@ -136,3 +140,16 @@ def test_unexpected_answers_are_failures_not_not_found(monkeypatch, answer):
     monkeypatch.setattr(intel.requests, "post", lambda url, **kw: _Resp({"query_status": answer}))
     result = _intel(monkeypatch).process("http://a.test/x.exe", PE)
     assert not any("not found" in m for m in result.get("matches", []))
+
+
+
+def test_url_listing_is_its_own_answer(monkeypatch):
+    """URLhaus is about URLs: a file it has seen can still come from a URL it doesn't list."""
+    monkeypatch.setenv("ABUSECH_AUTH_KEY", "k")
+    monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
+    answers = {intel.ExternalIntelProcessing.urlhaus_api_url: {"query_status": "ok", "signature": "Mirai"},
+               intel.ExternalIntelProcessing.bazaar_api_url: {"query_status": "hash_not_found"},
+               intel.ExternalIntelProcessing.urlhaus_url_api_url: {"query_status": "no_results"}}
+    monkeypatch.setattr(intel.requests, "post", lambda url, **kw: _Resp(answers[url]))
+    res = _intel(monkeypatch).process("http://new.test/bins/x86", PE)
+    assert res["matches"] == ["URLhaus file: found (Mirai)", "Bazaar: not found", "URLhaus URL: not listed"]

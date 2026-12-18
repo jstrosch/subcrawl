@@ -207,11 +207,13 @@ def cmd_show(args, cfg):
         print("    Bazaar:  not found (at scan, %s UTC)" % cand.first_seen.strftime("%Y-%m-%d %H:%M"))
     elif cand.status in ("new", "skipped"):
         print("    Bazaar:  not checked yet (added by hand; bazaar checks before sending)")
-    print("    URLhaus: %s (file hash)" % (cand.urlhaus or "unknown"))
+    print("    URLhaus file: %s (by hash: has URLhaus seen this file anywhere)" % (cand.urlhaus or "unknown"))
     for label in json.loads(cand.labels):
         print("    label:   " + label)
+    origins = json.loads(cand.origins or "{}")
     for url in json.loads(cand.urls):
-        print("    url:     " + defang(url))
+        listed = (origins.get(url) or {}).get("urlhaus")
+        print("    url:     " + defang(url) + ("  (URLhaus: URL %s)" % listed if listed else ""))
     if cand.reason:
         print("    note:    " + cand.reason)
     if cand.status in ("submitted", "known"):
