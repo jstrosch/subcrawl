@@ -192,3 +192,107 @@ def test_seed_lines_carry_their_source(engine):
     assert engine.read_seed("\n", "batch") == ("", "batch")
     assert engine.source_label({"urlhaus", "otx"}, "file") == "otx+urlhaus"
     assert engine.source_label(None, "batch") == "batch"
+
+
+def _expand(engine, **over):
+    exp = {"max_guesses": 60, "folders": ["bins", "files"], "ports": [], "numbered": 0, "connect_timeout": 1}
+    exp.update(over)
+    engine.process_reached = {}
+    return exp
+
+
+def test_expand_follows_listings_and_records_other_pages(engine, site):
+    site.pages["/bins/"] = _index("x86")
+    site.pages["/bins/x86"] = b"\x7fELF fake"
+    site.pages["/files/"] = b"<html><head><title>Welcome</title></head><body><a href='/a'>a</a></body></html>"
+    result = engine.expand_host([site.base + "/seed.exe"], _expand(engine))
+    entries = {e["url"].replace(site.base, ""): e for host in json.loads(result["scrape_data"]).values()
+               for e in host}
+    assert entries["/bins/"]["reached"] == "guess" and entries["/bins/x86"]["reached"] == "link"
+    assert entries["/files/"]["reached"] == "guess"  # recorded, but not a listing: not followed
+    assert "/a" not in site.requested
+
+
+def test_expand_can_stop_when_every_path_answers_the_same(engine, site):
+    page = b"<html><head><title>Parked</title></head><body>hi</body></html>"
+    for path in ("/bins/", "/files/", "/x86/"):
+        site.pages[path] = page
+    result = engine.expand_host([site.base + "/seed.exe"],
+                                _expand(engine, folders=["bins", "files", "x86"], stop_after_identical=2))
+    assert "/x86/" not in site.requested
+    second = [e for host in json.loads(result["scrape_data"]).values() for e in host
+              if e["url"].endswith("/files/")][0]
+    assert second["data"]["text"] == ""  # repeated body: URL, status and hash only
+
+
+def test_expand_budget_counts_every_request(engine, site):
+    site.pages["/bins/"] = _index("a", "b", "c", "d")
+    for name in "abcd":
+        site.pages["/bins/" + name] = b"x"
+    engine.expand_host([site.base + "/seed.exe"], _expand(engine, max_guesses=3))
+    assert len([p for p in site.requested if p.startswith("/bins/")]) == 3
+    assert "/files/" not in site.requested
+
+
+def test_expand_skips_closed_ports_and_known_folders(engine, site):
+    engine.init_pages.append(site.base + "/bins/")  # already a seed folder
+    exp = _expand(engine, ports=[1])  # nothing listens on port 1
+    engine.expand_host([site.base + "/seed.exe"], exp)
+    assert "/bins/" not in site.requested
+    guesses = engine.guess_urls(site.base + "/seed.exe", dict(exp, numbered=2))
+    assert ("http://127.0.0.1:1/", "port") in guesses and guesses[-1][0].endswith("/2/")
+
+
+def test_listing_detection_beyond_index_of(engine):
+    from bs4 import BeautifulSoup
+
+    def listing(html):
+        bs = BeautifulSoup(html, "html.parser")
+        return engine.is_listing(bs.find("title"), bs, engine.process_cfg)
+    assert listing("<title>Index of /bins</title><a href='a'>a</a>")
+    assert listing("<title>1.2.3.4 - /files/</title><a href='a'>a</a>")  # IIS
+    assert listing("<pre><a href='../'>Parent Directory</a><a href='x86'>x86</a></pre>")  # untitled
+    assert not listing("<title>Shop</title><a href='/a'>a</a><a href='/b'>b</a>")
+
+
+def test_served_payload_and_plan(engine):
+    assert engine.served_payload([{"scrape_data": {"h": [{"modules": {"PayloadProcessing": {"x": 1}}}]}}])
+    assert not engine.served_payload([{"scrape_data": '{"h": [{"modules": {}}]}'}])
+    hosts, urls, guesses = engine.expand_plan({"h.test": ["http://h.test/a", "http://h.test/"]},
+                                              {"folders": ["bins"], "ports": [8080], "numbered": 2,
+                                               "max_guesses": 3})
+    assert (hosts, urls, guesses) == (1, 2, 3)
+
+
+
+def test_expand_runs_through_scrape_manager(engine, site):
+    class PayloadProcessing:
+        def process(self, url, content):
+            return {"label": "ELF"} if content.startswith(b"\x7fELF") else {}
+    site.pages["/seed"] = b"\x7fELF seed"
+    site.pages["/bins/"] = _index("x86")
+    site.pages["/bins/x86"] = b"\x7fELF other"
+    cfg = dict(engine.process_cfg, expand=dict(_expand(engine), enabled=True))
+    out = engine.scrape_manager(([site.base + "/seed"], cfg, [PayloadProcessing()],
+                                 {site.base + "/seed": "seed"}, "test"))
+    reached = {e["url"].replace(site.base, ""): e["reached"] for host in out["scrape_data"].values() for e in host}
+    assert reached["/seed"] == "seed" and reached["/bins/"] == "guess" and reached["/bins/x86"] == "link"
+
+
+def test_identical_listings_never_stop_guessing(engine, site):
+    empty = _index()  # the same empty listing page for every folder
+    for path in ("/bins/", "/files/", "/x86/"):
+        site.pages[path] = empty
+    engine.expand_host([site.base + "/seed.exe"], _expand(engine, folders=["bins", "files", "x86"]))
+    assert "/x86/" in site.requested
+
+
+
+def test_by_default_every_guess_is_tried(engine, site):
+    page = b"<html><head><title>Parked</title></head><body>hi</body></html>"
+    for path in ("/bins/", "/files/", "/x86/"):
+        site.pages[path] = page
+    result = engine.expand_host([site.base + "/seed.exe"], _expand(engine, folders=["bins", "files", "x86"]))
+    assert "/x86/" in site.requested
+    texts = [e["data"]["text"] for host in json.loads(result["scrape_data"]).values() for e in host]
+    assert texts.count("") == 2  # the repeats are stored without the body again

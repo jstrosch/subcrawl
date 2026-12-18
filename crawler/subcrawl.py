@@ -26,7 +26,7 @@ from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
 from processing import *
 from storage import *
-from utils.safe_http import crawl_session
+from utils.safe_http import crawl_session, vetted_address
 from utils import (SubCrawlBanner, SubCrawlColors, SubCrawlHelpers,
                    SubCrawlLogger, SubCrawlLoggerLevels)
 
@@ -59,6 +59,7 @@ process_processing_modules = None  # used in the scraper process
 init_pages = []  # initial found pages by splitting the url
 process_reached = {}  # url -> seed | parent, for the scraper process
 process_source = "unknown"  # where this run's seeds came from (--source)
+process_budget = None  # {"left": n} while guessing on a host: every request counts
 crawl_pages = []  # found pages by scraping the initial urls
 host_checks = {}  # host -> reason it is blocked, or None (per scraper process)
 crawl_http = None  # requests session per scraper process, see http_session()
@@ -161,11 +162,10 @@ def main(argv):
                 parsed = urlparse(url)
                 host_sources.setdefault(parsed.netloc, set()).add(source)
                 if parsed.netloc not in scraped_domains:
-                    # Keep the full URL: its file is fetched, then its folders walked.
+                    # Every seed URL is kept (each is fetched, then its folders walked).
                     scrape_urls.add(url)
-                    scraped_domains.add(parsed.netloc)
                 else:
-                    logger.debug("[~] Domain already added to the scanning queue: "
+                    logger.debug("[~] Host crawled in an earlier run: "
                                           + SubCrawlHelpers.defang_url(str(parsed.netloc)))
     else:
         logger.info("[ENGINE] Using file input for URL processing...")
@@ -179,11 +179,10 @@ def main(argv):
                         parsed = urlparse(url)
                         host_sources.setdefault(parsed.netloc, set()).add(source)
                         if parsed.netloc not in scraped_domains:
-                            # Keep the full URL: its file is fetched, then its folders walked.
+                            # Every seed URL is kept (each is fetched, then its folders walked).
                             scrape_urls.add(url)
-                            scraped_domains.add(parsed.netloc)
                         else:
-                            logger.debug("[ENGINE] Domain already added to the scanning queue: " 
+                            logger.debug("[ENGINE] Host crawled in an earlier run: "
                                 + str(parsed.netloc))
                     except Exception as e:
                         logger.error("[ENGINE] Error reading input file for URL processing: " + str(e))
@@ -237,6 +236,20 @@ def main(argv):
                 logger.debug("[ENGINE] error parsing generated url: " + str(e))
 
     # endregion
+
+    expand = dict(global_cfg.get("expand") or {})
+    expand["enabled"] = bool(options.expand)
+    global_cfg["expand"] = expand
+    if options.dry_run:
+        hosts, urls, guesses = expand_plan(domain_urls, expand)
+        print("Plan: %d host(s), %d seed and folder URL(s)." % (hosts, urls))
+        if options.expand:
+            print("--expand: on hosts that serve a payload, up to %d guess request(s) in all "
+                  "(at most %d per host: folders %s, ports %s, numbered 1-%s)." % (
+                      guesses, int(expand.get("max_guesses") or 60), ", ".join(expand.get("folders") or []),
+                      ", ".join(map(str, expand.get("ports") or [])), expand.get("numbered") or 0))
+        print("Dry run: nothing sent.")
+        sys.exit(0)
 
     logger.info("[ENGINE] Done parsing URLs, ready to begin scraping " + str(len(domain_urls)) + " hosts and " + str(len(distinct_urls)) + " URLs... starting in " + str(SubCrawlHelpers.get_config(global_cfg, "crawler", "delay_execution_time")) + " seconds!")
     time.sleep(int(SubCrawlHelpers.get_config(global_cfg, "crawler",
@@ -314,6 +327,10 @@ def scrape_manager(data):
         scrape_result = scrape(url, s_data)
         result_dicts.append(scrape_result)
 
+    expand = (cfg.get("expand") or {})
+    if expand.get("enabled") and served_payload(result_dicts):
+        result_dicts.append(expand_host(domain_urls, expand))
+
     original = dict()
     for result in result_dicts:
         if "scrape_data" in result:
@@ -360,7 +377,7 @@ def http_session():
 
 def wait_for_host(url, cfg):
     """Sleep so requests to one host are at least per_host_delay seconds apart."""
-    host = urlparse(url).netloc
+    host = urlparse(url).hostname or urlparse(url).netloc  # by host, so other ports share it
     delay = float(cfg["crawler"].get("per_host_delay") or 0)
     if host in last_request:
         remaining = delay - (time.monotonic() - last_request[host])
@@ -376,6 +393,10 @@ def scrape(start_url, s_data, depth=0):
         if reason:
             logger.info("[ENGINE] Skipping " + SubCrawlHelpers.defang_url(start_url) + ": " + reason)
             return {"crawl_pages": crawl_pages, "scrape_data": json.dumps(scrape_domain)}
+        if process_budget is not None:
+            if process_budget["left"] <= 0:
+                return {"crawl_pages": crawl_pages, "scrape_data": json.dumps(scrape_domain)}
+            process_budget["left"] -= 1
         wait_for_host(start_url, process_cfg)
         request_start = datetime.datetime.now()
         logger.debug("[ENGINE] Scanning URL: " + SubCrawlHelpers.defang_url(start_url))
@@ -429,9 +450,8 @@ def scrape(start_url, s_data, depth=0):
                     bs = None
                 content_magic = magic.from_buffer(content).lower()
                 module_results = {}
-                if title is not None and bs is not None\
-                    and any(partial in title.get_text().lower() for partial in \
-                        SubCrawlHelpers.get_config(process_cfg, "crawler", "opendir_title")):
+                listing = is_listing(title, bs, process_cfg)
+                if listing:
 
                     max_depth = SubCrawlHelpers.get_config(process_cfg, "crawler", "host_max_crawl_depth")
                     links = bs.find_all('a') if depth < max_depth else []
@@ -487,6 +507,7 @@ def scrape(start_url, s_data, depth=0):
                     # Followed from a page (depth > 0) unless it was a seed or a parent folder.
                     'reached': process_reached.get(start_url, "link") if depth == 0 else "link",
                     'source': process_source,
+                    'listing': bool(listing),
                 }
 
                 scrape_entry["modules"] = module_results
@@ -520,6 +541,115 @@ def result_color(module_results):
     """Colour of a [RESULT] line: what it means for uploading."""
     return {"new": BRIGHT_RED, "known": SubCrawlColors.GREEN, "unknown": SubCrawlColors.YELLOW,
             "page": SubCrawlColors.CYAN}[bazaar_state(module_results)]
+
+
+IIS_TITLE = re.compile(r"^\S+ - /")  # IIS listings: "host - /path/"
+
+
+def is_listing(title, bs, cfg):
+    """A directory listing: an "Index of" style title, an IIS title, or an untitled
+    Apache/nginx/Python/HFS-style page that is mostly links with a parent-directory link."""
+    if bs is None:
+        return False
+    text = title.get_text().strip().lower() if title is not None else ""
+    if text and any(p in text for p in SubCrawlHelpers.get_config(cfg, "crawler", "opendir_title")):
+        return True
+    if text and IIS_TITLE.match(text):
+        return True
+    links = [a.get("href") or "" for a in bs.find_all("a")]
+    body = bs.get_text(" ").lower()
+    return len(links) >= 2 and ("parent directory" in body or "../" in links or "/.." in links)
+
+
+def served_payload(result_dicts):
+    """True if any page in these scrape results was a payload."""
+    for result in result_dicts:
+        data = result.get("scrape_data") or {}
+        if isinstance(data, str):
+            data = json.loads(data)
+        for entries in data.values():
+            if any((e.get("modules") or {}).get("PayloadProcessing") for e in entries):
+                return True
+    return False
+
+
+def guess_urls(start_url, expand):
+    """(url, reached) guesses for one host: named folders, other ports, then numbered folders."""
+    parsed = urlparse(start_url)
+    base = parsed.scheme + "://" + parsed.netloc + "/"
+    guesses = [(base + folder.strip("/") + "/", "guess") for folder in expand.get("folders") or []]
+    for port in expand.get("ports") or []:
+        if port != (parsed.port or (443 if parsed.scheme == "https" else 80)):
+            scheme = "https" if port == 443 else "http"
+            guesses.append(("%s://%s:%d/" % (scheme, parsed.hostname, port), "port"))
+    guesses += [(base + "%d/" % n, "guess") for n in range(1, int(expand.get("numbered") or 0) + 1)]
+    return guesses
+
+
+def port_open(host, port, timeout, allow_private):
+    """Quick TCP check before any HTTP on a guessed port; never touches non-public addresses."""
+    try:
+        address = host if allow_private else vetted_address(host, port)
+        socket.create_connection((address, port), timeout=timeout).close()
+        return True
+    except OSError:
+        return False
+
+
+def expand_host(domain_urls, expand):
+    """Guess folders and ports on a host that served a payload. Every request counts against
+    one budget for the host. Only payloads and listings are hits (listings are followed);
+    other pages are recorded like any page; a repeated body is stored once. Every guess is
+    tried unless stop_after_identical is set (Josh, 18 Dec: default off); listings never count."""
+    global process_budget
+    budget = {"left": int(expand.get("max_guesses") or 60)}
+    process_budget = budget
+    s_data, bodies = [], {}
+    stop_after = int(expand.get("stop_after_identical") or 0)  # 0: never stop early (default)
+    parsed = urlparse(domain_urls[0])
+    allow_private = bool(process_cfg["crawler"].get("allow_private_targets"))
+    try:
+        for url, kind in guess_urls(domain_urls[0], expand):
+            if budget["left"] <= 0:
+                break
+            if url in init_pages or url in crawl_pages:
+                continue  # already a seed or one of its folders
+            if kind == "port":
+                budget["left"] -= 1
+                if not port_open(parsed.hostname, urlparse(url).port,
+                                 float(expand.get("connect_timeout") or 3), allow_private):
+                    continue
+            process_reached[url] = kind
+            crawl_pages.append(url)
+            before = len(s_data)
+            scrape(url, s_data)
+            entry = next((e for e in s_data[before:] if e["url"] == url), None)
+            if entry is None:
+                continue
+            if entry.get("listing"):
+                continue  # a real folder, even an empty one: never counts towards stopping
+            seen = bodies.get(entry["sha256"], 0)
+            bodies[entry["sha256"]] = seen + 1
+            if seen:
+                entry["data"]["text"] = ""  # same body again: keep URL, status and hash only
+            if stop_after and seen + 1 >= stop_after:
+                logger.info("[EXPAND] " + SubCrawlHelpers.defang_url(parsed.scheme + "://" + parsed.netloc + "/") +
+                            " gave the same page %d times; stopped guessing (stop_after_identical)" % (seen + 1))
+                break
+    finally:
+        process_budget = None
+    by_host = {}
+    for entry in s_data:
+        by_host.setdefault(urlparse(entry["url"]).netloc, []).append(entry)
+    return {"crawl_pages": crawl_pages, "scrape_data": json.dumps(by_host)}  # same shape as scrape()
+
+
+def expand_plan(domain_urls, expand):
+    """What --expand could send, for --dry-run: per host, guesses and the budget."""
+    hosts = len(domain_urls)
+    per_host = [min(len(guess_urls(urls[0], expand)), int(expand.get("max_guesses") or 60))
+                for urls in domain_urls.values()]
+    return hosts, sum(len(u) for u in domain_urls.values()), sum(per_host)
 
 
 def summary_line(url, content, module_results):
@@ -623,6 +753,13 @@ def setup_args(argv):
     parser.add_argument('--source', action="store", dest="source",
                         help="Source for seed lines that don't name one (a line may be 'url source'); "
                              "default: kafka, or the seed file's name. Shown in submit.py yield.")
+
+    parser.add_argument('--expand', action="store_true", dest="expand",
+                        help="On hosts that served a payload, also try common folders and ports "
+                             "(the expand section of config.yml). Off by default.")
+
+    parser.add_argument('--dry-run', action="store_true", dest="dry_run",
+                        help="Print the plan (hosts, seed URLs, most guesses) and send nothing.")
 
     parser.add_argument('--allow-private', action="store_true", dest="allow_private", help="Allow crawling hosts on loopback or private addresses (testing only).")
 
