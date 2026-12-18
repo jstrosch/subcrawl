@@ -153,11 +153,8 @@ def main(argv):
             if SubCrawlHelpers.is_valid_url(url):
                 parsed = urlparse(url)
                 if parsed.netloc not in scraped_domains:
-                    parsed_url = url
-                    if not url.endswith("/"):
-                        parsed_url = remove_url_resource(url)
-                    if parsed_url:
-                        scrape_urls.add(parsed_url)
+                    # Keep the full URL: its file is fetched, then its folders walked.
+                    scrape_urls.add(url)
                     scraped_domains.add(parsed.netloc)
                 else:
                     logger.debug("[~] Domain already added to the scanning queue: "
@@ -171,11 +168,8 @@ def main(argv):
                         url = url.strip()
                         parsed = urlparse(url)
                         if parsed.netloc not in scraped_domains:
-                            parsed_url = url
-                            if not url.endswith('exe') and not url.endswith("/"):
-                                parsed_url = remove_url_resource(url)
-                            if parsed_url:
-                                scrape_urls.add(parsed_url)
+                            # Keep the full URL: its file is fetched, then its folders walked.
+                            scrape_urls.add(url)
                             scraped_domains.add(parsed.netloc)
                         else:
                             logger.debug("[ENGINE] Domain already added to the scanning queue: " 
@@ -195,13 +189,16 @@ def main(argv):
     domain_urls = dict()
     distinct_urls = list()
     for start_url in scrape_urls:
-        # This will add the full URL if it ends with an extension, then passes it along for parsing
-        if start_url.endswith('.exe'):
-            logger.debug("[ENGINGE] Adding EXE URL directly: " + SubCrawlHelpers.defang_url(start_url))
+        # A seed that names a file (any type, with or without an extension) is
+        # fetched itself; then its folders are walked as before.
+        if has_resource(start_url):
+            logger.debug("[ENGINE] Adding seed URL directly: " + SubCrawlHelpers.defang_url(start_url))
             if start_url not in distinct_urls:
                 distinct_urls.append(start_url)
                 domain_urls.setdefault(urlparse(start_url).netloc, []).append(start_url)
-                start_url = remove_url_resource(start_url)
+            start_url = remove_url_resource(start_url)
+            if not start_url:
+                continue
         
         parsed = urlparse(start_url)
         base = parsed.scheme + "://" + parsed.netloc
@@ -454,11 +451,20 @@ def scrape(start_url, s_data, depth=0):
     return {"crawl_pages": crawl_pages, "scrape_data": json.dumps(scrape_domain)}
 
 
+def has_resource(url):
+    """True if the URL names a file (a last path segment), e.g. /bins/x86 or /a/setup.msi."""
+    path = urlparse(url).path
+    return bool(path) and not path.endswith("/") and bool(path.rsplit("/", 1)[-1])
+
+
 def remove_url_resource(unparsed_url):
     try:
         parsed_url = urlparse(unparsed_url)
         last_slash = parsed_url.path.rindex('/')
-        return unparsed_url.replace(parsed_url.path[last_slash +1:], "")
+        # Cut only the path's last segment (and any query); a plain string
+        # replace would also hit the host, e.g. arm.example.com/arm.
+        return parsed_url._replace(path=parsed_url.path[:last_slash + 1], params="",
+                                   query="", fragment="").geturl()
     except Exception as e:
         logger.error("[URL_PARSER] Error with URL " + unparsed_url + str(e))
         return None

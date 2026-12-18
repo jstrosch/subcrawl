@@ -41,7 +41,7 @@ crawler:
     - index of
     - directory listing for
   ext_exclude:
-    - .js
+    # .js is fetched: JavaScript droppers are payloads (only counted with markers).
     - .css
     - .eot
     - .woff
@@ -74,8 +74,17 @@ crawler:
     - .stub
     - .tpl
     - .h
+  # Matched case-insensitively against libmagic's description.
   archive_magics:
     - zip archive data
+    - rar archive data
+    - 7-zip archive data
+    - gzip compressed data
+    - iso 9660
+  msi_magics:
+    - msi installer
+  lnk_magics:
+    - ms windows shortcut
   pe_magics:
     - pe32
     - ms-dos
