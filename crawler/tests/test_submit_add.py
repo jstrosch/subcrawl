@@ -59,11 +59,22 @@ def test_add_stores_the_file_and_queues_it(env, capsys):
     assert "added by hand" in capsys.readouterr().out
 
 
-def test_adding_twice_changes_nothing(env, capsys):
+def test_adding_twice_keeps_one_record_with_both_notes(env, capsys):
     submit.main(["add", env["src"], "--source", "x"])
-    assert submit.main(["add", env["src"], "--source", "y"]) == 0
+    assert submit.main(["add", env["src"], "--source", "y", "--tag", "Remcos"]) == 0
     assert "Already a candidate" in capsys.readouterr().out
     assert Candidate.select().count() == 1
+    cand = Candidate.get(Candidate.sha256 == SHA)
+    assert json.loads(cand.labels) == ["Source: x", "Source: y"]
+    assert "Remcos" in json.loads(cand.tags)
+
+
+def test_show_doesnt_claim_a_scan_for_a_hand_added_file(env, capsys):
+    submit.main(["add", env["src"], "--source", "x", "--url", "http://h.test/a.exe"])
+    cand = Candidate.get(Candidate.sha256 == SHA)
+    assert submit.main(["show", str(cand.id)]) == 0
+    out = capsys.readouterr().out
+    assert "not checked yet" in out and "at scan" not in out
 
 
 def test_upload_of_added_file_uses_the_source_as_comment(env):
@@ -79,9 +90,10 @@ def test_upload_of_added_file_uses_the_source_as_comment(env):
     assert not [c for c in env["calls"] if c["kind"] == "url"]  # no URL, no URLhaus lookup
 
 
-@pytest.mark.parametrize("extra", [["--tag", "bad/tag"], ["--url", "ftp://x.test/a"]])
+@pytest.mark.parametrize("extra", [["--source", "x", "--tag", "bad/tag"], ["--source", "x", "--url", "ftp://x.test/a"],
+                                   ["--source", "   "], ["--source", "x" * 301]])
 def test_bad_input_adds_nothing(env, extra):
-    assert submit.main(["add", env["src"], "--source", "x"] + extra) == 1
+    assert submit.main(["add", env["src"]] + extra) == 1
     assert Candidate.select().count() == 0
 
 

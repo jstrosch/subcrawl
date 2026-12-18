@@ -47,6 +47,7 @@ FRESH_DAYS = 10
 BAZAAR_API = "https://mb-api.abuse.ch/api/v1/"
 URLHAUS_URL_API = "https://urlhaus-api.abuse.ch/v1/url/"
 TIMEOUT = 60
+SOURCE_MAX = 300  # --source note length; it is sent as the upload comment
 TAG_RE = re.compile(r"^[A-Za-z0-9.\- ]+$")  # characters MalwareBazaar accepts in a tag
 
 
@@ -173,6 +174,11 @@ def cmd_list(args, cfg):
     return 0
 
 
+def added_by_hand(cand):
+    """True for files recorded with submit.py add (they carry a Source label) rather than by a scan."""
+    return any(label.startswith("Source: ") for label in json.loads(cand.labels or "[]"))
+
+
 def cmd_show(args, cfg):
     cand, error = find(args.sha256)
     if error:
@@ -183,7 +189,7 @@ def cmd_show(args, cfg):
     print("[%d] %s  %s  %dd%s" % (cand.id, cand.sha256, cand.status, age, stale))
     print("    type:    %s (%d bytes)" % (cand.file_type, cand.size))
     print("    tags:    " + (", ".join(file_tags(cfg, cand)) or "-"))
-    if cand.status in ("new", "skipped") and json.loads(cand.urls or "[]"):
+    if cand.status in ("new", "skipped") and not added_by_hand(cand):
         print("    Bazaar:  not found (at scan, %s UTC)" % cand.first_seen.strftime("%Y-%m-%d %H:%M"))
     elif cand.status in ("new", "skipped"):
         print("    Bazaar:  not checked yet (added by hand; bazaar checks before sending)")
@@ -441,6 +447,11 @@ def cmd_add(args, cfg):
     if bad:
         print("tags may only use letters, digits, '.', '-' and spaces: " + ", ".join(bad), file=sys.stderr)
         return 1
+    source = " ".join(args.source.split())  # one line: it becomes the MalwareBazaar comment
+    if not source or len(source) > SOURCE_MAX:
+        print("--source needs a short note (1-%d characters) on where the file came from" % SOURCE_MAX,
+              file=sys.stderr)
+        return 1
     if magic is None:
         print("python-magic (libmagic) isn't installed; run add in the container", file=sys.stderr)
         return 1
@@ -460,7 +471,17 @@ def cmd_add(args, cfg):
     sha256 = SubCrawlHelpers.get_sha256(content)
     existing = Candidate.get_or_none(Candidate.sha256 == sha256)
     if existing is not None:
-        print("Already a candidate: [%d] %s (%s); nothing changed" % (existing.id, sha256, existing.status))
+        # Keep what the user just told us: the note, URLs and tags join the existing record.
+        labels, urls, tags = (json.loads(existing.labels or "[]"), json.loads(existing.urls or "[]"),
+                              json.loads(existing.tags or "[]"))
+        added = [x for x in ["Source: " + source] if x not in labels]
+        labels += added
+        urls += [u for u in args.url if u not in urls]
+        tags += [t for t in args.tag if t not in tags]
+        existing.labels, existing.urls, existing.tags = json.dumps(labels), json.dumps(urls), json.dumps(tags)
+        existing.save()
+        print("Already a candidate: [%d] %s (%s); added your note, URLs and tags to it"
+              % (existing.id, sha256, existing.status))
         return 0
 
     content_magic = magic.from_buffer(content).lower()
@@ -472,7 +493,7 @@ def cmd_add(args, cfg):
     os.makedirs(folder, exist_ok=True)
     SubCrawlHelpers.save_sample(folder, sha256, content)
     cand = Candidate.create(sha256=sha256, file_type=content_magic, size=len(content),
-                            urls=json.dumps(args.url), labels=json.dumps(["Source: " + args.source]),
+                            urls=json.dumps(args.url), labels=json.dumps(["Source: " + source]),
                             urlhaus=None, tags=json.dumps(tags))
     print("Added [%d] %s  %s  (%d bytes)" % (cand.id, sha256, ", ".join(tags) or "no tags", len(content)))
     print("    type: " + content_magic)
