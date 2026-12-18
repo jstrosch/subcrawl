@@ -6,7 +6,7 @@ from io import StringIO
 from urllib.parse import urlparse
 
 import requests
-from utils import Domain, DomainTag, Extension, Tag, Url, db, fn
+from utils import Domain, DomainTag, Extension, Tag, Url, db, ensure_tables, fn
 from utils import SubCrawlColors, SubCrawlHelpers
 from .default_storage import DefaultStorage
 
@@ -19,6 +19,8 @@ class SqliteStorage(DefaultStorage):
     def __init__(self, config, logger):
         self.cfg = config
         self.logger = logger
+        # A fresh volume holds no tables until the web UI has run once.
+        ensure_tables()
 
     def load_scraped_domains(self):
         domains = Domain.select()
@@ -27,19 +29,10 @@ class SqliteStorage(DefaultStorage):
     def store_result(self, result_data):
         # Load URLHaus tags
         url_info = dict()
-        r = requests.get(SubCrawlHelpers.get_config(self.cfg, "crawler", "urlhaus_api"), allow_redirects=True)
-        csv_data = io.StringIO(r.content.decode("utf-8"))
-        counter = 0
-        while counter < 8:
-            next(csv_data)
-            counter += 1
-
-        csv_reader = csv.DictReader(csv_data)
-        for row in csv_reader:
-            domain = urlparse(row["url"]).netloc
-            if domain not in url_info:
-                url_info[domain] = set()
-            url_info[domain].update(row["tags"].lower().split(","))
+        # Returns [] (with a warning) on any failure, so results are still stored.
+        for row in SubCrawlHelpers.fetch_urlhaus_recent(self.logger):
+            domain = urlparse(row.get("url") or "").netloc
+            url_info.setdefault(domain, set()).update((row.get("tags") or "").lower().split(","))
 
         for domain in result_data:
             tags = []
@@ -90,16 +83,12 @@ class SqliteStorage(DefaultStorage):
                                     ext = Extension(key="jarm", value=str(url_content["modules"][module]["fingerprint"]), url=url)
                                     ext.save()
 
-                                elif module == "SDhashProcessing":
-                                    ext = Extension(key="sdhash", value=str(url_content["modules"][module]["sdhash"]), url=url)
-                                    ext.save()
-
                                 elif module == "TLSHProcessing":
                                     ext = Extension(key="tlsh", value=str(url_content["modules"][module]["tlsh"]), url=url)
                                     ext.save()
 
                                 elif module == "YARAProcessing":
-                                    for rule in url_content["modules"][module]["rules"]:
+                                    for rule in url_content["modules"][module].get("matches", []):
                                         ext = Extension(key="yara", value=str(rule), url=url)
                                         ext.save()
 

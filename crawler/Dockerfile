@@ -1,4 +1,4 @@
-FROM python:3.8-slim-buster
+FROM python:3.12-slim-bookworm
 WORKDIR /subcrawl
 RUN apt-get -y update
 RUN apt-get -y upgrade

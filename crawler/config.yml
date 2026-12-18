@@ -14,6 +14,22 @@ crawler:
   delay_execution_time: 0
   http_download_timeout: 60
   http_max_size: 26214400
+  # Seconds between requests to the same host.
+  per_host_delay: 1
+  # Never crawl loopback, private or other non-public addresses (--allow-private overrides).
+  allow_private_targets: False
+  # Hosts never crawled, matched by domain suffix: big legitimate download sites.
+  skip_hosts:
+    - kernel.org
+    - ubuntu.com
+    - debian.org
+    - fedoraproject.org
+    - centos.org
+    - archlinux.org
+    - archive.org
+    - github.com
+    - githubusercontent.com
+    - sourceforge.net
   processing_modules:
     - ClamAVProcessing
     - JARMProcessing
@@ -25,7 +41,7 @@ crawler:
     - index of
     - directory listing for
   ext_exclude:
-    - .js
+    # .js is fetched: JavaScript droppers are payloads (only counted with markers).
     - .css
     - .eot
     - .woff
@@ -58,8 +74,17 @@ crawler:
     - .stub
     - .tpl
     - .h
+  # Matched case-insensitively against libmagic's description.
   archive_magics:
     - zip archive data
+    - rar archive data
+    - 7-zip archive data
+    - gzip compressed data
+    - iso 9660
+  msi_magics:
+    - msi installer
+  lnk_magics:
+    - ms windows shortcut
   pe_magics:
     - pe32
     - ms-dos
@@ -80,21 +105,21 @@ crawler:
     DNT: "1"
     Pragma: no-cache
     Cache-Control: no-cache
-  urlhaus_api: https://urlhaus.abuse.ch/downloads/csv_recent/
 misp:
   misp_url: https://localhost
   misp_api_key: API_KEY_GOES_HERE
   domain_event: 0
+# The Elastic API key and abuse.ch Auth-Key come from the environment (see .env.example).
 elasticsearch:
-  host: localhost
-  port: 9200
+  url: https://localhost:9200
+  ca_cert: ""  # path to the cluster's http_ca.crt; empty uses the system trust store
   index: subcrawl
   archive_response_content: False
   archive_log_location: "log/"
 external_intel:
-    vt_api: <NOT SET>
-    urlhaus_api: <NOT SET>
-    bazaar_api: <NOT SET>
-    submit_urlhaus: False
-    submit_bazaar: False
+    # VirusTotal key: VIRUSTOTAL_API_KEY in .env (not here).
+    # Scanning never submits. Add CandidateStorage to storage_modules to
+    # collect payloads MalwareBazaar lacks; review and upload with submit.py.
+candidates:
+  folder: samples  # inside the container: /subcrawl/samples (SUBCRAWL_SAMPLES_DIR on the host)
     

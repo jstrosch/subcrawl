@@ -6,7 +6,7 @@ from io import StringIO
 from urllib.parse import urlparse
 
 import requests
-from pymisp import ExpandedPyMISP, MISPAttribute, MISPEvent, MISPObject
+from pymisp import PyMISP, MISPAttribute, MISPEvent, MISPObject
 from utils import SubCrawlColors, SubCrawlHelpers
 from .default_storage import DefaultStorage
 
@@ -22,7 +22,7 @@ class MISPStorage(DefaultStorage):
         self.logger = logger
 
     def load_scraped_domains(self):
-        misp = ExpandedPyMISP(SubCrawlHelpers.get_config(self.cfg, "misp", "misp_url"), SubCrawlHelpers.get_config(self.cfg, "misp", "misp_api_key"), False)
+        misp = PyMISP(SubCrawlHelpers.get_config(self.cfg, "misp", "misp_url"), SubCrawlHelpers.get_config(self.cfg, "misp", "misp_api_key"), False)
 
         domains = set()
         domain_event = None
@@ -37,26 +37,16 @@ class MISPStorage(DefaultStorage):
         return domains
 
     def store_result(self, result_data):
-        misp = ExpandedPyMISP(SubCrawlHelpers.get_config(self.cfg, "misp", "misp_url"), SubCrawlHelpers.get_config(self.cfg, "misp", "misp_api_key"), False)
+        misp = PyMISP(SubCrawlHelpers.get_config(self.cfg, "misp", "misp_url"), SubCrawlHelpers.get_config(self.cfg, "misp", "misp_api_key"), False)
 
         domain_event = None
         if SubCrawlHelpers.get_config(self.cfg, "misp", "domain_event") != 0:
             domain_event = misp.get_event(SubCrawlHelpers.get_config(self.cfg, "misp", "domain_event"), pythonify=True)
 
         url_info = dict()
-        r = requests.get(SubCrawlHelpers.get_config(self.cfg, "crawler", "urlhaus_api"), allow_redirects=True)
-        csv_data = io.StringIO(r.content.decode("utf-8"))
-        counter = 0
-        while counter < 8:
-            next(csv_data)
-            counter += 1
-
-        csv_reader = csv.DictReader(csv_data)
-        for row in csv_reader:
-            domain = urlparse(row["url"]).netloc
-            if domain not in url_info:
-                url_info[domain] = set()
-            url_info[domain].update(row["tags"].lower().split(","))
+        for row in SubCrawlHelpers.fetch_urlhaus_recent(self.logger):
+            domain = urlparse(row.get("url") or "").netloc
+            url_info.setdefault(domain, set()).update((row.get("tags") or "").lower().split(","))
 
         for domain in result_data:
             tags = []
@@ -139,12 +129,10 @@ class MISPStorage(DefaultStorage):
                                     jarm_obj.add_attribute("jarm", value=str(url_content["modules"][module]["fingerprint"]))
                                     misp.add_object(event, jarm_obj)
                                     jarm_added = True
-                                elif module == "SDhashProcessing":
-                                    obj.add_attribute('sdhash', value=str(url_content["modules"][module]["sdhash"]))
                                 elif module == "TLSHProcessing":
                                     obj.add_attribute('tlsh', value=str(url_content["modules"][module]["tlsh"]))
                                 elif module == "YARAProcessing":
-                                    for rule in url_content["modules"][module]["rules"]:
+                                    for rule in url_content["modules"][module].get("matches", []):
                                         obj.add_attribute('yara', value=str(rule))
 
                     except Exception as e:

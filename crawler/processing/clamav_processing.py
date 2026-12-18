@@ -40,7 +40,7 @@ class ClamAVProcessing(DefaultProcessing):
                 clamav_status = str(scan_results['stream']).split(',')
                 label = clamav_status[1].replace("'", '').replace(')', '').strip()
                 scan_results['matches'] = label
-                self.logger.info('[CLAMAV] Found - ' + label)
+                self.logger.debug('[CLAMAV] Found - ' + label)
         except Exception as e:
             self.logger.error('[CLAMAV] ' + str(e))
             scan_results = {}

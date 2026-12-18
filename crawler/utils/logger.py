@@ -8,6 +8,23 @@ from logging.handlers import TimedRotatingFileHandler
 from utils.ansi_colors import SubCrawlColors
 
 
+class RedactFilter(logging.Filter):
+    """Hide secrets from the environment in every record, including tracebacks."""
+
+    def filter(self, record):
+        from utils.helpers import SubCrawlHelpers
+        try:
+            message = record.getMessage()
+        except Exception:
+            message = str(record.msg)  # malformed args: keep the raw text, never fail logging
+        record.msg = SubCrawlHelpers.redact(message)
+        record.args = ()
+        if record.exc_info:
+            record.exc_text = SubCrawlHelpers.redact(logging.Formatter().formatException(record.exc_info))
+            record.exc_info = None
+        return True
+
+
 class SubCrawlLogger():
 
     formatter = None
@@ -37,6 +54,10 @@ class SubCrawlLogger():
         logger.addHandler(self.get_file_handler())
         logger.addHandler(self.get_console_handler())
         logger.propagate = False
+        logger.addFilter(RedactFilter())
+        # urllib3 logs request lines, which can carry a key in the URL.
+        # Logger filters don't apply to child loggers, so attach where records start.
+        logging.getLogger("urllib3.connectionpool").addFilter(RedactFilter())
         return logger
 
 

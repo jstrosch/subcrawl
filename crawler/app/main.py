@@ -2,11 +2,11 @@
 import os
 import falcon
 from jinja2 import Environment, FileSystemLoader
-from utils import db, Domain, Url, Extension, Tag, DomainTag, fn
+from markupsafe import Markup
+from utils import db, Domain, Url, Extension, Tag, DomainTag, fn, ensure_tables
 
 db.connect()
-if len(db.get_tables()) == 0:
-    db.create_tables([Domain, Url, Extension, Tag, DomainTag])
+ensure_tables()
 
 colors = ["orange", "yellow", "olive", "green", "teal", "blue", "violet", "purple", "pink", "brown", "grey"]
 
@@ -20,7 +20,7 @@ def display_tagname(value):
 
 def load_template(name):
     file_loader = FileSystemLoader('app/templates')
-    env = Environment(loader=file_loader)
+    env = Environment(loader=file_loader, autoescape=True)
     env.filters['display_tagname'] = display_tagname
     return env.get_template(name)
 
@@ -31,8 +31,8 @@ class SearchResource(object):
         error = ""
         urls = list()
 
-        if ":" not in req.params['search']:
-            error = "<b>Error: No valid search pattern!</b><br><br>Examples:<br><ul><li>url:hp.com</li><li>sha256:da3b8d283051c5615f359e376c0d908e6d0539bceed19e6a5667a27d01bf9fef</li><li>yara:protected_webshell</li><li>server:nginx</li></ul>"
+        if ":" not in req.get_param('search', default=''):
+            error = Markup("<b>Error: No valid search pattern!</b><br><br>Examples:<br><ul><li>url:hp.com</li><li>sha256:da3b8d283051c5615f359e376c0d908e6d0539bceed19e6a5667a27d01bf9fef</li><li>yara:protected_webshell</li><li>server:nginx</li></ul>")
         else:
             search_arr = req.params['search'].split(":")
             key = search_arr[0]
@@ -51,7 +51,7 @@ class SearchResource(object):
 
         resp.status = falcon.HTTP_200
         resp.content_type = 'text/html'
-        resp.body = template.render(error=error, urls=urls)
+        resp.text = template.render(error=error, urls=urls)
 
 
 class DashboardResource(object):
@@ -73,7 +73,7 @@ class DashboardResource(object):
 
         resp.status = falcon.HTTP_200
         resp.content_type = 'text/html'
-        resp.body = template.render(dashboard_active='active', domains=domains, urls=urls, tags=tags, hashes=hashes)
+        resp.text = template.render(dashboard_active='active', domains=domains, urls=urls, tags=tags, hashes=hashes)
 
 
 class DomainResource(object):
@@ -83,7 +83,7 @@ class DomainResource(object):
 
         resp.status = falcon.HTTP_200
         resp.content_type = 'text/html'
-        resp.body = template.render(domains_active='active', domains=domains)
+        resp.text = template.render(domains_active='active', domains=domains)
 
 
 class DomainDetailsResource(object):
@@ -107,7 +107,7 @@ class DomainDetailsResource(object):
         domains = Domain.select()
         resp.status = falcon.HTTP_200
         resp.content_type = 'text/html'
-        resp.body = template.render(domains_active='active', domains=domains)
+        resp.text = template.render(domains_active='active', domains=domains)
 
     def on_get(self, req, resp, did):
         template = load_template('domain_details.html')
@@ -122,16 +122,17 @@ class DomainDetailsResource(object):
 
         resp.status = falcon.HTTP_200
         resp.content_type = 'text/html'
-        resp.body = template.render(domain=domain, urls=urls, tags=tags)
+        resp.text = template.render(domain=domain, urls=urls, tags=tags)
 
     def on_post(self, req, resp, did):
-        if "delete" in req.params:
+        form = req.get_media(default_when_empty={})
+        if "delete" in form:
             self.on_delete(req, resp, did)
             return
         template = load_template('domain_details.html')
 
         domain = Domain.get(Domain.id == did)
-        domain.description = req.params['description']
+        domain.description = form.get('description', '')
         domain.save()
 
         urls = Url.select().where(Url.domain == domain)
@@ -144,7 +145,7 @@ class DomainDetailsResource(object):
 
         resp.status = falcon.HTTP_200
         resp.content_type = 'text/html'
-        resp.body = template.render(domain=domain, urls=urls, tags=tags)
+        resp.text = template.render(domain=domain, urls=urls, tags=tags)
 
 
 class UrlResource(object):
@@ -154,7 +155,7 @@ class UrlResource(object):
 
         resp.status = falcon.HTTP_200
         resp.content_type = 'text/html'
-        resp.body = template.render(urls_active='active', urls=urls)
+        resp.text = template.render(urls_active='active', urls=urls)
 
 
 class UrlDetailsResource(object):
@@ -170,7 +171,7 @@ class UrlDetailsResource(object):
         urls = Url.select()
         resp.status = falcon.HTTP_200
         resp.content_type = 'text/html'
-        resp.body = template.render(urls_active='active', urls=urls)
+        resp.text = template.render(urls_active='active', urls=urls)
 
     def on_get(self, req, resp, uid):
         template = load_template('url_details.html')
@@ -179,10 +180,11 @@ class UrlDetailsResource(object):
 
         resp.status = falcon.HTTP_200
         resp.content_type = 'text/html'
-        resp.body = template.render(url=url, extensions=extensions)
+        resp.text = template.render(url=url, extensions=extensions)
 
     def on_post(self, req, resp, uid):
-        if "delete" in req.params:
+        form = req.get_media(default_when_empty={})
+        if "delete" in form:
             self.on_delete(req, resp, uid)
             return
         template = load_template('url_details.html')
@@ -192,12 +194,11 @@ class UrlDetailsResource(object):
 
         resp.status = falcon.HTTP_200
         resp.content_type = 'text/html'
-        resp.body = template.render(url=url)
+        resp.text = template.render(url=url)
 
 
 # api initialization
-app = falcon.API()
-app.req_options.auto_parse_form_urlencoded = True
+app = falcon.App()
 dashboard = DashboardResource()
 domains = DomainResource()
 domain_details = DomainDetailsResource()

@@ -68,6 +68,18 @@ optional arguments:
   - SqliteStorage
 ```
 
+## Upgrading from the original version
+
+This version changes how SubCrawl runs. To stay on the original behaviour, use the `v1-legacy` tag (`git checkout v1-legacy`). To upgrade, check these:
+
+1. **Nothing scans on startup.** The URLhaus and PhishTank input modules and the queue service no longer start on their own, because they queue whole unfiltered exports. Start one with `docker compose exec web supervisorctl start <name>`, or run the crawler on a URL file (run-once mode).
+2. **No automatic submission.** `submit_urlhaus` and `submit_bazaar` are ignored (with a warning). Add `CandidateStorage` to collect files MalwareBazaar lacks, review them, and upload with `submit.py` (see External Intelligence).
+3. **Keys live in `.env`, not `config.yml`.** Copy `crawler/.env.example` to `crawler/.env` and set `ABUSECH_AUTH_KEY` (abuse.ch now requires it for lookups too), `VIRUSTOTAL_API_KEY`, `SUBCRAWL_ES_API_KEY` and `SUBCRAWL_SAMPLES_DIR` as needed. A `vt_api` in `config.yml` is ignored with a warning.
+4. **SQLite results are on a Docker volume** (`subcrawl-data`, path in `SUBCRAWL_DB`). To keep old results, copy them in from `crawler/` while the web UI is stopped, then start it again: `docker compose stop web && docker compose cp utils/subcrawl.db web:/subcrawl/data/subcrawl.db && docker compose start web`. The new tables and columns are added on first use.
+5. **The crawl behaves differently.** Every seed URL is fetched itself (any file type, not only `.exe`), then its folders are walked. Private and loopback addresses are refused unless `--allow-private` is given. There is a delay between requests to the same host, and size and time limits per download. More file types are detected (ELF, MSI, archives, LNK, scripts). The log prints one `[RESULT]` line per file; module details are at debug level.
+6. **Elasticsearch: client 9.x, API key, TLS.** Older Elastic clusters (7.x) may not work with this client; see the Elastic section.
+7. **Dependencies are current** (falcon, pymisp, requests and others had major upgrades). A very old MISP server may need updating for the new pymisp.
+
 ## Run-Once Mode
 
 This mode is suitable if you want to quickly scan a manageable amount of domains. For this purpose, the URLs to be scanned must be saved in a file, which then serves as input for the crawler. The following is an example of executing in run-once mode, not the _-f_ argument is used with a path to a file.
@@ -75,6 +87,16 @@ This mode is suitable if you want to quickly scan a manageable amount of domains
 ```
 python3 subcrawl.py -f urls.txt -p YARAProcessing,PayloadProcessing -s ConsoleStorage
 ```
+
+### Crawling responsibly
+
+Input URLs come from malware feeds, and some of them point at legitimate sites, such as Linux distribution mirrors. The crawler has limits so a run doesn't waste bandwidth or hammer someone's server:
+
+* `http_max_size` and `http_download_timeout` stop a download as soon as it is too large or too slow. Responses whose `Content-Length` is over the limit are skipped without downloading.
+* Links found in an open directory are followed only on the same host, and only `host_max_crawl_depth` levels deep.
+* `skip_hosts` lists domains that are never crawled (subdomains included). Add big download sites you see in your feeds.
+* `per_host_delay` spaces out requests to the same host.
+* Hosts that resolve to loopback, private or other non-public addresses are skipped. The check is made again on the address actually connected to (for every request and redirect), so a DNS answer that changes between the check and the download (DNS rebinding) can't point the crawler at your own network either. `--allow-private` turns this off for local testing only. As a second layer, run the crawler on a network segment that can't reach your internal networks.
 
 ## Service Mode
 
@@ -90,7 +112,7 @@ In addition to the SQLite storage module, a simple web UI was developed that all
 
 However, if this UI is not sufficient for the subsequent evaluation of the data, the MISP storage module can be activated alternatively or additionally. The corresponding settings must be made in `config.yml` under the `MISP` section. 
 
-The following two commands are enough to clone the GIT repository, create the Docker container and start it directly. Afterwards the web UI can be reached at the address `https://localhost:8000/`. Please note, once the containers have started the input modules will begin to add URLs to the processing queue and the engine will begin crawling hosts.
+The following two commands are enough to clone the GIT repository, create the Docker container and start it directly. Afterwards the web UI can be reached at the address `https://localhost:8000/`. The input modules (`urlhaus`, `phishtank`) and the queue service (`subcrawl`) do not start on their own: the URLhaus and PhishTank modules queue whole unfiltered exports. Start one by hand with `docker compose exec web supervisorctl start <name>`.
 
 
 ```
@@ -119,38 +141,22 @@ SubCrawl comes with several processing modules. The processing modules all follo
 
 #### External Intelligence (Abuse.ch, VirusTotal)
 
-The [ExternalIntel](https://github.com/jstrosch/subcrawl/blob/main/crawler/processing/external_intel_processing.py) processing module is used to check for the presense of a URL on the URLHaus, or a payload (via SHA256 hash) on the malware Bazaar. If the value exists, the module will parse the response and print the family tag associated with it. Optionally, this module can be used to submit samples and URLs to each respective Abuse.ch service. This module depends on configuration of the appropriate API key in the external_intel section in the [primary configuration](https://github.com/jstrosch/subcrawl/blob/main/crawler/config.yml).
+The [ExternalIntel](https://github.com/jstrosch/subcrawl/blob/main/crawler/processing/external_intel_processing.py) processing module is used to check for the presense of a URL on the URLHaus, or a payload (via SHA256 hash) on the malware Bazaar. If the value exists, the module will parse the response and print the family tag associated with it. abuse.ch requires an Auth-Key for both lookups and submissions. Get one from [auth.abuse.ch](https://auth.abuse.ch/) and set it in the `ABUSECH_AUTH_KEY` environment variable (see `crawler/.env.example`); one key covers URLhaus and MalwareBazaar. Without it, the abuse.ch checks are skipped. For VirusTotal (PE files only), set `VIRUSTOTAL_API_KEY` in the same file. Each service is checked independently, so one failing doesn't lose the others, and a file seen on several hosts is looked up once per run. Scanning never submits anything. Add the `CandidateStorage` storage module to collect payloads that MalwareBazaar doesn't have yet: each is saved by SHA-256 to the samples folder (`SUBCRAWL_SAMPLES_DIR`, ideally a disk mounted no-execute) and recorded for review. Review and upload them with `submit.py` (run it in the container, e.g. `docker compose run --rm --no-deps web python submit.py list`):
+
+```
+python submit.py list [--all] [--type exe] [--host 144.31 | --host-of 14]   # one row each, grouped by host
+python submit.py show 14                                                     # everything about one file
+python submit.py skip 14 --reason "goodware"                                 # or: skip --pending --type js --reason "..."
+python submit.py unskip 14
+python submit.py bazaar 14 --dry-run                                         # then without --dry-run
+python submit.py bazaar --pending --type exe [--dry-run]                     # everything waiting, filtered
+python submit.py status                                                      # has MalwareBazaar published it yet?
+python submit.py add samples/stage2.bin --source "stage 2 of a PS loader" --tag Remcos  # a file you extracted; then show/bazaar it
+```
+
+Uploads send the stored bytes (checked against their SHA-256), credited to your abuse.ch account. Remote-access tools that attackers set up (ScreenConnect, AnyDesk and similar) are held out of `--pending` batches; upload them by number if you mean to. MalwareBazaar holds new uploads before publishing them, so `status` tracks when each one goes public.
 
 ![external intelligence processing module output](images/external_intel.png)
-
-#### SDHash
-
-The [SDHash](https://github.com/sdhash/sdhash) processing modue is used to calculate a similarity hash of the HTTP response. The minimum size of the content must is 512 bytes to be able to successfully calculate a hash. This is probably the most complicated processing module to install, as it requires Protobuf and depending on the target host it must be recompiled. Therefore this processing module is deactivated by default. An already compiled version can be found in crawler/processing/minisdhash/ which requires protobuf-2.5.0 and python3.6. Those binaries were compiled on an Ubuntu 18.04.5 LTS x64. Following the installation instructions:
-
-```
-# Protobuf installation
-> apt-get update
-> apt-get -y install libssl-dev libevent-pthreads-2.1-6 libomp-dev g++
-> apt-get -y install autoconf automake libtool curl make g++ unzip
-> wget https://github.com/protocolbuffers/protobuf/releases/download/v2.5.0/protobuf-2.5.0.zip
-> unzip protobuf-2.5.0.zip
-> cd protobuf-2.5.0
-> ./configure
-> make
-> sudo make install
-
-# Python3.6 installation
-> apt-get install python3.6-dev
-> sudo ldconfig
-
-# SDHash installation
-> git clone https://github.com/sdhash/sdhash.git
-> cd sdhash
-> make
-> make install
-> ldconfig
-```
-
 
 #### JARM
 
@@ -158,7 +164,7 @@ The [SDHash](https://github.com/sdhash/sdhash) processing modue is used to calcu
 
 #### TLSH
 
-The [TLSH](https://github.com/trendmicro/tlsh) processing module is similar to the SDHash processing module used to calculate a similarity hash. The advantage of the TLSH is, that the installation is much simpler and the input minium is smaller with 50 bytes. As most webshell logins are rather small and were the focus of our research, we activated this processing module by default.
+The [TLSH](https://github.com/trendmicro/tlsh) processing module calculates a similarity hash of the HTTP response. The minimum input size is 50 bytes. As most webshell logins are rather small and were the focus of our research, we activated this processing module by default.
 
 #### YARA
 
@@ -242,11 +248,13 @@ To quickly analyse results directly after scanning URLs, a well-formatted output
 
 Integration with an Elastic cluster is also available. Each URL along with it's data will be indexed as an event, this will include output from other modules such as Yara. A default dashboard has also been added to help get started using this module. Updates the _elasticsearch_ section will need to be made, this will include:
 
-* Elastic search host (default localhost)
-* Port to find elastic on (default 9200)
+* URL of the cluster (default https://localhost:9200)
+* CA certificate - path to the cluster's `http_ca.crt` (leave empty to use the system trust store)
 * Index name (default subcrawl)
 * Archive response content - this saves the HTTP response body to disk (default False)
 * Archive log location - location to save response content (default log/)
+
+SubCrawl targets Elastic 9.x with security enabled. Authenticate with an API key in the `SUBCRAWL_ES_API_KEY` environment variable, never in `config.yml`. With Docker Compose, copy `crawler/.env.example` to `crawler/.env` (git-ignored) and put the CA certificate in `crawler/certs/`, which is mounted read-only.
 
 To use this output module, provide the value *ElasticStorage* with the _-s_ argument.
 
@@ -256,7 +264,11 @@ Since the installation and configuration of MISP can be time-consuming, we imple
 
 ![SQLite UI](images/sqlite-storage.png)
 
+To browse the database without the web UI, [Datasette](https://datasette.io/) works directly on the database. Under Docker Compose it lives at `/subcrawl/data/subcrawl.db` on the `subcrawl-data` volume (set by `SUBCRAWL_DB`); outside Docker the default is `crawler/utils/subcrawl.db`.
+
 #### MISP
+
+> **Note:** the MISP module has not been tested against a current MISP release and may need updating.
 
 [MISP](https://www.misp-project.org/) is an open-source threat intelligence platform with a flexible data model and API to store and analyze threat data. SubCrawl stores crawled data in MISP events, publishing one event per domain and adding any identified open directories as attributes. MISP also allows users to define tags for events and attributes. This is helpful for event comparison and link analyses. Since this was one of our primary research goals, we enriched the data from URLHaus when exporting SubCrawl’s output to MISP. URLHaus annotates its data using tags which can be used to identify a malware family or threat actor associated with a URL. For each open directory URL, the module queries locally-stored URLHaus data and adds URLHaus tags to the MISP event if they match. To avoid having a collection of unrelated attributes for each MISP event, we created a new MISP object for scanned URLs, called opendir-url. This ensures that related attributes are kept together, making it easier to get an overview of the data.
 
