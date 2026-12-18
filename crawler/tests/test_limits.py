@@ -213,11 +213,12 @@ def test_expand_follows_listings_and_records_other_pages(engine, site):
     assert "/a" not in site.requested
 
 
-def test_expand_stops_when_every_path_answers_the_same(engine, site):
+def test_expand_can_stop_when_every_path_answers_the_same(engine, site):
     page = b"<html><head><title>Parked</title></head><body>hi</body></html>"
     for path in ("/bins/", "/files/", "/x86/"):
         site.pages[path] = page
-    result = engine.expand_host([site.base + "/seed.exe"], _expand(engine, folders=["bins", "files", "x86"]))
+    result = engine.expand_host([site.base + "/seed.exe"],
+                                _expand(engine, folders=["bins", "files", "x86"], stop_after_identical=2))
     assert "/x86/" not in site.requested
     second = [e for host in json.loads(result["scrape_data"]).values() for e in host
               if e["url"].endswith("/files/")][0]
@@ -276,3 +277,22 @@ def test_expand_runs_through_scrape_manager(engine, site):
                                  {site.base + "/seed": "seed"}, "test"))
     reached = {e["url"].replace(site.base, ""): e["reached"] for host in out["scrape_data"].values() for e in host}
     assert reached["/seed"] == "seed" and reached["/bins/"] == "guess" and reached["/bins/x86"] == "link"
+
+
+def test_identical_listings_never_stop_guessing(engine, site):
+    empty = _index()  # the same empty listing page for every folder
+    for path in ("/bins/", "/files/", "/x86/"):
+        site.pages[path] = empty
+    engine.expand_host([site.base + "/seed.exe"], _expand(engine, folders=["bins", "files", "x86"]))
+    assert "/x86/" in site.requested
+
+
+
+def test_by_default_every_guess_is_tried(engine, site):
+    page = b"<html><head><title>Parked</title></head><body>hi</body></html>"
+    for path in ("/bins/", "/files/", "/x86/"):
+        site.pages[path] = page
+    result = engine.expand_host([site.base + "/seed.exe"], _expand(engine, folders=["bins", "files", "x86"]))
+    assert "/x86/" in site.requested
+    texts = [e["data"]["text"] for host in json.loads(result["scrape_data"]).values() for e in host]
+    assert texts.count("") == 2  # the repeats are stored without the body again

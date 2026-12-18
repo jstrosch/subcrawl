@@ -452,7 +452,8 @@ def scrape(start_url, s_data, depth=0):
                     bs = None
                 content_magic = magic.from_buffer(content).lower()
                 module_results = {}
-                if is_listing(title, bs, process_cfg):
+                listing = is_listing(title, bs, process_cfg)
+                if listing:
 
                     max_depth = SubCrawlHelpers.get_config(process_cfg, "crawler", "host_max_crawl_depth")
                     links = bs.find_all('a') if depth < max_depth else []
@@ -508,6 +509,7 @@ def scrape(start_url, s_data, depth=0):
                     # Followed from a page (depth > 0) unless it was a seed or a parent folder.
                     'reached': process_reached.get(start_url, "link") if depth == 0 else "link",
                     'source': process_source,
+                    'listing': bool(listing),
                 }
 
                 scrape_entry["modules"] = module_results
@@ -599,11 +601,13 @@ def port_open(host, port, timeout, allow_private):
 def expand_host(domain_urls, expand):
     """Guess folders and ports on a host that served a payload. Every request counts against
     one budget for the host. Only payloads and listings are hits (listings are followed);
-    other pages are recorded like any page. Two guesses with the same body stop guessing."""
+    other pages are recorded like any page; a repeated body is stored once. Every guess is
+    tried unless stop_after_identical is set (Josh, 18 Dec: default off); listings never count."""
     global process_budget
     budget = {"left": int(expand.get("max_guesses") or 60)}
     process_budget = budget
-    s_data, bodies = [], set()
+    s_data, bodies = [], {}
+    stop_after = int(expand.get("stop_after_identical") or 0)  # 0: never stop early (default)
     parsed = urlparse(domain_urls[0])
     allow_private = bool(process_cfg["crawler"].get("allow_private_targets"))
     try:
@@ -624,12 +628,16 @@ def expand_host(domain_urls, expand):
             entry = next((e for e in s_data[before:] if e["url"] == url), None)
             if entry is None:
                 continue
-            if entry["sha256"] in bodies:
+            if entry.get("listing"):
+                continue  # a real folder, even an empty one: never counts towards stopping
+            seen = bodies.get(entry["sha256"], 0)
+            bodies[entry["sha256"]] = seen + 1
+            if seen:
                 entry["data"]["text"] = ""  # same body again: keep URL, status and hash only
+            if stop_after and seen + 1 >= stop_after:
                 logger.info("[EXPAND] " + SubCrawlHelpers.defang_url(parsed.scheme + "://" + parsed.netloc + "/") +
-                            " answers every path the same way; stopped guessing")
+                            " gave the same page %d times; stopped guessing (stop_after_identical)" % (seen + 1))
                 break
-            bodies.add(entry["sha256"])
     finally:
         process_budget = None
     by_host = {}
