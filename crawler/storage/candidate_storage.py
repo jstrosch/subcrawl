@@ -51,13 +51,16 @@ class CandidateStorage(DefaultStorage):
         if sha256 != entry.get("sha256"):
             raise ValueError("content doesn't match its recorded SHA-256")
         url = entry["url"]
+        origin = {"reached": entry.get("reached") or "unknown", "source": entry.get("source") or "unknown"}
 
         cand = Candidate.get_or_none(Candidate.sha256 == sha256)
         if cand is not None:
             urls = json.loads(cand.urls)
             if url not in urls:
                 urls.append(url)
-                cand.urls = json.dumps(urls)
+                origins = json.loads(cand.origins or "{}")
+                origins[url] = origin
+                cand.urls, cand.origins = json.dumps(urls), json.dumps(origins)
                 cand.save()
             return 0
 
@@ -66,7 +69,8 @@ class CandidateStorage(DefaultStorage):
         intel = modules.get("ExternalIntelProcessing") or {}
         cand = Candidate.create(sha256=sha256, file_type=entry.get("content_type"), size=len(content),
                          urls=json.dumps([url]), labels=json.dumps(self._labels(modules)),
-                         urlhaus=self._urlhaus(intel), tags=json.dumps(intel.get("tags") or []))
+                         urlhaus=self._urlhaus(intel), tags=json.dumps(intel.get("tags") or []),
+                         origins=json.dumps({url: origin}))
         self.logger.info("[CANDIDATE] [%d] %s  %s  %s" % (cand.id, ", ".join(json.loads(cand.tags)),
                                                          sha256[:12], SubCrawlHelpers.defang_url(url)))
         return 1

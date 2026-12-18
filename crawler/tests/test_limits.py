@@ -169,3 +169,18 @@ def test_blocked_host_is_never_requested(engine, site):
     site.pages["/files/"] = _index()
     engine.scrape(site.base + "/files/", [])
     assert site.requested == []
+
+
+def test_entries_say_how_they_were_reached(engine, site, monkeypatch):
+    site.pages["/files/"] = _index("local.html")
+    site.pages["/files/local.html"] = b"<html><head><title>x</title></head></html>"
+    monkeypatch.setattr(engine, "process_reached", {site.base + "/files/": "parent"})
+    monkeypatch.setattr(engine, "process_source", "urlhaus")
+    entries = [e for host in _data(engine.scrape(site.base + "/files/", [])).values() for e in host]
+    got = {e["url"].rsplit("/", 1)[-1] or "files/": (e["reached"], e["source"]) for e in entries}
+    assert got == {"files/": ("parent", "urlhaus"), "local.html": ("link", "urlhaus")}
+
+
+def test_seed_file_label(engine):
+    assert engine.seed_label("urls/urlhaus_2026-12-18.txt") == "urlhaus_2026-12-18"
+    assert engine.seed_label(None) == "file"

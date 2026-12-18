@@ -13,6 +13,7 @@ bytes (exactly what the scan saw) to MalwareBazaar on Josh's say.
   python submit.py bazaar <n> [--tag TAG ...] [--dry-run] [--force]
   python submit.py bazaar --pending [--type T ...] [--host H | --host-of N] [--dry-run]
   python submit.py status   (MalwareBazaar holds uploads before publishing them)
+  python submit.py yield    (what each seed source and way of reaching found)
   python submit.py add <file> --source "how you got it" [--url URL ...] [--tag TAG ...]
       (a file you extracted yourself; it then goes through list, show and bazaar.
        In the container, put it in the samples folder first.)
@@ -485,6 +486,41 @@ def upload_one(cand, args, cfg, key):
     return "rejected: " + status
 
 
+def origin_of(cand):
+    """(source, reached) for the URL a candidate was first seen at; hand-added and older files say so."""
+    urls = json.loads(cand.urls or "[]")
+    first = json.loads(cand.origins or "{}").get(urls[0]) if urls else None
+    if first:  # a crawl found it first, even if a note was added by hand later
+        return first.get("source") or "unknown", first.get("reached") or "unknown"
+    if not urls or added_by_hand(cand):
+        return "manual", "manual"
+    return "unknown", "unknown"
+
+
+def cmd_yield(args, cfg):
+    """Files MalwareBazaar lacked, per seed source and way reached, and what became of them."""
+    rows = {}
+    for cand in Candidate.select():
+        counts = rows.setdefault(origin_of(cand), {"files": 0, "submitted": 0, "public": 0, "known": 0,
+                                                   "skipped": 0, "new": 0})
+        counts["files"] += 1
+        counts[cand.status] = counts.get(cand.status, 0) + 1
+        if cand.status == "submitted" and cand.published_at:
+            counts["public"] += 1
+    if not rows:
+        print("No candidates yet.")
+        return 0
+    source_w = max(len("source"), *(len(s) for s, _ in rows))
+    print("%-*s  %-8s %6s %10s %7s %6s %8s %5s" % (source_w, "source", "reached", "files", "submitted",
+                                                 "public", "known", "skipped", "new"))
+    for (source, reached), c in sorted(rows.items(), key=lambda kv: (-kv[1]["files"], kv[0])):
+        print("%-*s  %-8s %6d %10d %7d %6d %8d %5d" % (source_w, source, reached, c["files"], c["submitted"],
+                                                     c["public"], c["known"], c["skipped"], c["new"]))
+    print("\nfiles: payloads MalwareBazaar lacked at scan. submitted/public: your uploads and how many are "
+          "public. Counted by the URL each file was first seen at; 'unknown' is from before this was recorded.")
+    return 0
+
+
 def cmd_add(args, cfg):
     """Record a file you extracted yourself as a candidate, so it goes through the same review."""
     bad = [t for t in args.tag if not TAG_RE.match(t)]
@@ -538,7 +574,8 @@ def cmd_add(args, cfg):
     SubCrawlHelpers.save_sample(folder, sha256, content)
     cand = Candidate.create(sha256=sha256, file_type=content_magic, size=len(content),
                             urls=json.dumps(args.url), labels=json.dumps(["Source: " + source]),
-                            urlhaus=None, tags=json.dumps(tags))
+                            urlhaus=None, tags=json.dumps(tags),
+                            origins=json.dumps({u: {"reached": "manual", "source": "manual"} for u in args.url}))
     print("Added [%d] %s  %s  (%d bytes)" % (cand.id, sha256, ", ".join(tags) or "no tags", len(content)))
     print("    type: " + content_magic)
     print("Check it with: submit.py show %d; upload with: submit.py bazaar %d --dry-run" % (cand.id, cand.id))
@@ -579,6 +616,7 @@ def main(argv=None):
     p_bazaar.add_argument("--dry-run", action="store_true", help="show what would be sent; send nothing")
     p_bazaar.add_argument("--force", action="store_true", help="send even if over %d days old" % FRESH_DAYS)
     sub.add_parser("status", help="recheck whether submitted files are public on MalwareBazaar yet")
+    sub.add_parser("yield", help="files found per seed source and way reached, and what became of them")
     p_add = sub.add_parser("add", help="add a file you extracted yourself as a candidate")
     p_add.add_argument("file", help="path to the file (in the container: under samples/)")
     p_add.add_argument("--source", required=True,
@@ -608,7 +646,7 @@ def run(args, cfg):
     if args.command == "status":
         return cmd_status(args)
     return {"list": cmd_list, "show": cmd_show, "skip": cmd_skip, "unskip": cmd_unskip,
-            "add": cmd_add}[args.command](args, cfg)
+            "add": cmd_add, "yield": cmd_yield}[args.command](args, cfg)
 
 
 if __name__ == "__main__":
