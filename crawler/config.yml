@@ -109,6 +109,8 @@ elasticsearch:
   archive_log_location: "log/"
 external_intel:
     # VirusTotal key: VIRUSTOTAL_API_KEY in .env (not here).
-    submit_urlhaus: False
-    submit_bazaar: False
+    # Scanning never submits. Add CandidateStorage to storage_modules to
+    # collect payloads MalwareBazaar lacks; review and upload with submit.py.
+candidates:
+  folder: samples  # inside the container: /subcrawl/samples (SUBCRAWL_SAMPLES_DIR on the host)
     

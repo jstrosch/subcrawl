@@ -43,6 +43,20 @@ class DomainTag(BaseModel):
     tag = ForeignKeyField(Tag, backref='domaintag')
 
 
+
+class Candidate(BaseModel):
+    """A payload MalwareBazaar didn't have when scanned, kept for review before upload."""
+    sha256 = CharField(unique=True)
+    file_type = TextField(null=True)
+    size = IntegerField()
+    first_seen = DateTimeField(default=datetime.datetime.utcnow)
+    urls = TextField(default="[]")      # JSON list of every URL it was seen at
+    labels = TextField(default="[]")    # JSON list of ClamAV and YARA labels
+    urlhaus = CharField(null=True)      # URLhaus status at scan time
+    status = CharField(default="new")   # new | skipped | submitted | known
+    reason = TextField(null=True)       # why it was skipped, or the upload answer
+
+
 def ensure_tables():
     """Create the tables on a new, empty database (safe to call repeatedly)."""
-    db.create_tables([Domain, Url, Extension, Tag, DomainTag], safe=True)
+    db.create_tables([Domain, Url, Extension, Tag, DomainTag, Candidate], safe=True)

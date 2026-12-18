@@ -4,3 +4,5 @@
 # Editor swap files (an open .env leaves its contents in one).
 *.swp
 certs/
+# Saved samples never go into the image.
+samples/

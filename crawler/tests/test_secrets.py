@@ -48,14 +48,13 @@ def test_elastic_client_uses_url_key_and_ca(monkeypatch):
     assert kwargs["ca_certs"] == "certs/http_ca.crt"
 
 
-def _intel(submit):
-    cfg = {"external_intel": {"vt_api": "<NOT SET>", "submit_urlhaus": submit,
-                              "submit_bazaar": False},
+def _intel():
+    cfg = {"external_intel": {},
            "crawler": {"pe_magics": ["pe32"], "office_magics": []}}
     return intel.ExternalIntelProcessing(cfg, LOG)
 
 
-def test_abusech_key_sent_on_lookup_and_submit(monkeypatch):
+def test_abusech_key_sent_on_lookup(monkeypatch):
     monkeypatch.setenv("ABUSECH_AUTH_KEY", "abuse-test-key")
     posts = []
 
@@ -64,22 +63,19 @@ def test_abusech_key_sent_on_lookup_and_submit(monkeypatch):
         return _Resp({"query_status": "no_results"})
 
     monkeypatch.setattr(intel.requests, "post", fake_post)
-    _intel(True).check_urlhaus("0" * 64, "http://example.test/a.exe", ["exe"])
+    _intel().check_urlhaus("0" * 64, "http://example.test/a.exe", ["exe"])
 
-    assert [p[0] for p in posts] == [intel.ExternalIntelProcessing.urlhaus_api_url,
-                                     intel.ExternalIntelProcessing.urlhaus_api_submit]
-    for _, kwargs in posts:
-        assert kwargs["headers"]["Auth-Key"] == "abuse-test-key"
-        assert kwargs["timeout"] > 0
-        assert kwargs.get("verify", True) is True
-    assert "token" not in posts[1][1]["json"]
+    assert [p[0] for p in posts] == [intel.ExternalIntelProcessing.urlhaus_api_url]
+    kwargs = posts[0][1]
+    assert kwargs["headers"]["Auth-Key"] == "abuse-test-key"
+    assert kwargs["timeout"] > 0
+    assert kwargs.get("verify", True) is True
 
 
 def test_no_key_disables_abusech(monkeypatch):
     monkeypatch.delenv("ABUSECH_AUTH_KEY", raising=False)
-    proc = _intel("<NOT SET>")
+    proc = _intel()
     assert proc.urlhaus_api is None and proc.bazaar_api is None
-    assert proc.submit_urlhaus is False
 
 
 def test_sqlite_survives_urlhaus_fetch_failure(monkeypatch, caplog):
@@ -104,4 +100,4 @@ def test_intel_failure_does_not_raise(monkeypatch):
     monkeypatch.setattr(intel.requests, "post", slow)
     pe = b"MZ" + b"\x00" * 58 + b"\x40\x00\x00\x00"
     monkeypatch.setattr(intel.magic, "from_buffer", lambda c: "PE32 executable (GUI) Intel 80386")
-    assert _intel(False).process("http://example.test/a.exe", pe) == {}
+    assert _intel().process("http://example.test/a.exe", pe) == {}

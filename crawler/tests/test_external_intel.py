@@ -24,7 +24,7 @@ class _Resp:
 
 def _intel(monkeypatch, magic_text=PE_MAGIC, cfg_extra=None):
     monkeypatch.setattr(intel.magic, "from_buffer", lambda c: magic_text)
-    cfg = {"external_intel": {"submit_urlhaus": False, "submit_bazaar": False},
+    cfg = {"external_intel": {},
            "crawler": {"pe_magics": ["pe32"], "office_magics": ["microsoft excel"]}}
     cfg["external_intel"].update(cfg_extra or {})
     return intel.ExternalIntelProcessing(cfg, LOG)
@@ -107,7 +107,8 @@ def test_console_storage_prints_intel_result(capsys):
     assert "URLhaus: not found" in out and "ab" * 32 in out
 
 
-def test_no_cache_while_urlhaus_submission_is_on(monkeypatch):
+
+def test_scan_never_submits(monkeypatch, caplog):
     monkeypatch.setenv("ABUSECH_AUTH_KEY", "k")
     monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
     posts = []
@@ -117,8 +118,9 @@ def test_no_cache_while_urlhaus_submission_is_on(monkeypatch):
         return _Resp({"query_status": "no_results"})
 
     monkeypatch.setattr(intel.requests, "post", fake_post)
-    proc = _intel(monkeypatch, cfg_extra={"submit_urlhaus": True})
+    with caplog.at_level(logging.WARNING):
+        proc = _intel(monkeypatch, cfg_extra={"submit_urlhaus": True, "submit_bazaar": True})
+    assert "are ignored" in caplog.text
     proc.process("http://a.test/x.exe", PE)
-    proc.process("http://b.test/x.exe", PE)
-    submits = [u for u in posts if u == intel.ExternalIntelProcessing.urlhaus_api_submit]
-    assert len(submits) == 2  # each URL is offered to URLhaus
+    assert posts == [intel.ExternalIntelProcessing.urlhaus_api_url,
+                     intel.ExternalIntelProcessing.bazaar_api_url]  # lookups only

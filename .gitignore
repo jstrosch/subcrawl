@@ -111,6 +111,8 @@ celerybeat.pid
 .env
 # Editor swap files (an open .env leaves its contents in one).
 *.swp
+# Saved samples (live malware) are never committed.
+crawler/samples/
 .venv
 env/
 venv/

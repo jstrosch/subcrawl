@@ -15,12 +15,9 @@ class ExternalIntelProcessing(DefaultProcessing):
     vt_api = None
     urlhaus_api = None
     bazaar_api = None
-    submit_urlhaus = False
-    submit_bazaar = False
 
     vt_api_url = "https://www.virustotal.com/api/v3/files/"
     urlhaus_api_url = "https://urlhaus-api.abuse.ch/v1/payload/"
-    urlhaus_api_submit = "https://urlhaus.abuse.ch/api/"
     bazaar_api_url = "https://mb-api.abuse.ch/api/v1/"
     TIMEOUT = 30
 
@@ -49,13 +46,12 @@ class ExternalIntelProcessing(DefaultProcessing):
         self.urlhaus_api = auth_key
         self.bazaar_api = auth_key
 
-        self.submit_urlhaus = SubCrawlHelpers.get_config(self.cfg, "external_intel", "submit_urlhaus") is True
-        if not self.submit_urlhaus:
-            self.logger.info(SubCrawlColors.YELLOW + '[ExternalIntel] Not uploading to URLHaus' + SubCrawlColors.RESET)
-
-        self.submit_bazaar = SubCrawlHelpers.get_config(self.cfg, "external_intel", "submit_bazaar") is True
-        if not self.submit_bazaar:
-            self.logger.info(SubCrawlColors.YELLOW + '[ExternalIntel] Not uploading to Bazaar' + SubCrawlColors.RESET)
+        # Scanning never submits: candidates are collected by CandidateStorage
+        # and uploaded with submit.py after review.
+        intel_cfg = self.cfg.get("external_intel") or {}
+        if intel_cfg.get("submit_urlhaus") is True or intel_cfg.get("submit_bazaar") is True:
+            self.logger.warning("[ExternalIntel] submit_urlhaus / submit_bazaar are ignored; "
+                                "scanning no longer submits. Review and upload with submit.py")
 
 
     def auth_headers(self):
@@ -76,9 +72,7 @@ class ExternalIntelProcessing(DefaultProcessing):
             return {}
 
         shasum = SubCrawlHelpers.get_sha256(content)
-        # URLhaus submission is per URL and runs inside the lookup, so don't
-        # reuse a cached result while it is on.
-        if self.submit_urlhaus or shasum not in self._cache:
+        if shasum not in self._cache:
             self._cache[shasum] = self._lookup(shasum, url, content, tags, "exe" in tags or "dll" in tags)
         found = self._cache[shasum]
         if not found["matches"]:
@@ -168,25 +162,6 @@ class ExternalIntelProcessing(DefaultProcessing):
             
         self.logger.info(SubCrawlColors.CYAN + "[ExternalIntel] File status on URLHaus:\t" + status + "\t\t(" + sha256 + ")" + SubCrawlColors.RESET)
         
-        if not sample_found and self.submit_urlhaus:
-            self.logger.info(SubCrawlColors.PURPLE + "[ExternalIntel] Submitting file to URLHaus:\t" + url + SubCrawlColors.RESET)
-            jsonDataURLHaus = {
-                'anonymous' : '0',
-                'submission' : [
-                    {
-                        'url': url,
-                        'threat': 'malware_download',
-                        'tags': 
-                            tags
-                    }
-                ]
-            }
-
-            r = requests.post(self.urlhaus_api_submit, json=jsonDataURLHaus, headers=self.auth_headers(), timeout=self.TIMEOUT)
-            if "inserted" in r.content.decode("utf-8"):
-                self.logger.info(SubCrawlColors.GREEN + "[ExternalIntel] URL Submitted on URLHaus :)" + SubCrawlColors.RESET)
-            else:
-                self.logger.error(SubCrawlColors.RED + "[ExternalIntel] Problem Submitting URL on URLHaus :(\t" + r.content.decode("utf-8").replace("\n","") + SubCrawlColors.RESET)
         return {"found": sample_found, "signature": signature}
 
     def check_bazaar(self, sha256, url, content, tags):
@@ -210,29 +185,6 @@ class ExternalIntelProcessing(DefaultProcessing):
         
         self.logger.info(SubCrawlColors.CYAN + "[ExternalIntel] File status on Bazaar:\t" + status + "\t\t(" + sha256 + ")" + SubCrawlColors.RESET)
 
-        if not sample_found and self.submit_bazaar:
-            self.logger.info(SubCrawlColors.PURPLE + "[ExternalIntel] Submitting file to Bazaar:\t" + url + SubCrawlColors.RESET)
-            
-            jsonDataBazaar = {
-                'anonymous' : '0',
-                'delivery_method' : 'web_download',
-                'tags' : 
-                    tags,
-                'context': {
-                    'comment' : 'Found at ' + SubCrawlHelpers.defang_url(url) + ' by #subcrawl',
-                }
-            }
-
-            files = {
-                'json_data' : (None,json.dumps(jsonDataBazaar), 'application/json'),
-                'file' : content
-            }
-            r = requests.post(self.bazaar_api_url, files=files, headers=self.auth_headers(), timeout=self.TIMEOUT)
-
-            if "inserted" in r.content.decode("utf-8"):
-                 self.logger.info(SubCrawlColors.GREEN + "[ExternalIntel] Payload Submitted on Bazaar :)" + SubCrawlColors.RESET)
-            else:
-                self.logger.error(SubCrawlColors.RED + "[ExternalIntel] Problem Submitting Payload on Bazaar :(\t" + r.content.decode("utf-8").replace("\n","") + SubCrawlColors.RESET)               
         return {"found": sample_found, "signature": signature}
 
     def check_virustotal(self,sha256):
