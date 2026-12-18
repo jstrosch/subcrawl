@@ -111,9 +111,12 @@ def test_external_intel_looks_up_elf_and_returns_tags(monkeypatch, proc):
 
     class R:
         status_code = 200
-        text = '{"query_status": "no_results"}'
 
-    monkeypatch.setattr(intel.requests, "post", lambda url, **kw: R())
+        def __init__(self, url):
+            miss = "hash_not_found" if url == intel.ExternalIntelProcessing.bazaar_api_url else "no_results"
+            self.text = '{"query_status": "%s"}' % miss
+
+    monkeypatch.setattr(intel.requests, "post", lambda url, **kw: R(url))
     result = intel.ExternalIntelProcessing(proc.cfg, logging.getLogger("t")).process("http://h.test/x86", ELF)
     assert result["tags"] == ["elf", "x86-64"]
     assert "Bazaar: not found" in result["matches"]

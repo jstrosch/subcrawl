@@ -269,3 +269,9 @@ def test_host_of_and_host_prefix(env, capsys):
     assert submit.main(["bazaar", "--pending", "--host-of", "999"]) == 1
     assert submit.main(["list", "--host", "144.31", "--host-of", str(a.id)]) == 1
     assert _sent(env) == []
+
+
+def test_unexpected_check_answer_sends_nothing(env):
+    env["answers"]["get_info"] = {"query_status": "no_api_key"}
+    assert submit.main(["bazaar", SHA]) == 1
+    assert _sent(env) == [] and _cand().status == "new"

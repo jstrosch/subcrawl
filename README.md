@@ -75,7 +75,7 @@ This version changes how SubCrawl runs. To stay on the original behaviour, use t
 1. **Nothing scans on startup.** The URLhaus and PhishTank input modules and the queue service no longer start on their own, because they queue whole unfiltered exports. Start one with `docker compose exec web supervisorctl start <name>`, or run the crawler on a URL file (run-once mode).
 2. **No automatic submission.** `submit_urlhaus` and `submit_bazaar` are ignored (with a warning). Add `CandidateStorage` to collect files MalwareBazaar lacks, review them, and upload with `submit.py` (see External Intelligence).
 3. **Keys live in `.env`, not `config.yml`.** Copy `crawler/.env.example` to `crawler/.env` and set `ABUSECH_AUTH_KEY` (abuse.ch now requires it for lookups too), `VIRUSTOTAL_API_KEY`, `SUBCRAWL_ES_API_KEY` and `SUBCRAWL_SAMPLES_DIR` as needed. A `vt_api` in `config.yml` is ignored with a warning.
-4. **SQLite results are on a Docker volume** (`subcrawl-data`, path in `SUBCRAWL_DB`). To keep old results, copy them in from `crawler/`: `docker compose cp utils/subcrawl.db web:/subcrawl/data/subcrawl.db`.
+4. **SQLite results are on a Docker volume** (`subcrawl-data`, path in `SUBCRAWL_DB`). To keep old results, copy them in from `crawler/` while the web UI is stopped, then start it again: `docker compose stop web && docker compose cp utils/subcrawl.db web:/subcrawl/data/subcrawl.db && docker compose start web`. The new tables and columns are added on first use.
 5. **The crawl behaves differently.** Every seed URL is fetched itself (any file type, not only `.exe`), then its folders are walked. Private and loopback addresses are refused unless `--allow-private` is given. There is a delay between requests to the same host, and size and time limits per download. More file types are detected (ELF, MSI, archives, LNK, scripts). The log prints one `[RESULT]` line per file; module details are at debug level.
 6. **Elasticsearch: client 9.x, API key, TLS.** Older Elastic clusters (7.x) may not work with this client; see the Elastic section.
 7. **Dependencies are current** (falcon, pymisp, requests and others had major upgrades). A very old MISP server may need updating for the new pymisp.
@@ -96,7 +96,7 @@ Input URLs come from malware feeds, and some of them point at legitimate sites, 
 * Links found in an open directory are followed only on the same host, and only `host_max_crawl_depth` levels deep.
 * `skip_hosts` lists domains that are never crawled (subdomains included). Add big download sites you see in your feeds.
 * `per_host_delay` spaces out requests to the same host.
-* Hosts that resolve to loopback, private or other non-public addresses are skipped, so a malicious DNS record can't point the crawler at your own network. `--allow-private` turns this off for local testing only.
+* Hosts that resolve to loopback, private or other non-public addresses are skipped. The check is made again on the address actually connected to (for every request and redirect), so a DNS answer that changes between the check and the download (DNS rebinding) can't point the crawler at your own network either. `--allow-private` turns this off for local testing only. As a second layer, run the crawler on a network segment that can't reach your internal networks.
 
 ## Service Mode
 

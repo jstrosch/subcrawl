@@ -362,7 +362,10 @@ def upload_one(cand, args, cfg, key):
         raise Refused(path + " no longer matches its SHA-256; nothing sent")
 
     # Someone may have uploaded it since the scan.
-    if _post(BAZAAR_API, key, data={"query": "get_info", "hash": cand.sha256}).get("query_status") == "ok":
+    known = _post(BAZAAR_API, key, data={"query": "get_info", "hash": cand.sha256}).get("query_status")
+    if known not in ("ok", "hash_not_found"):
+        raise RuntimeError("MalwareBazaar answered %s to the check; nothing sent" % known)
+    if known == "ok":
         cand.status, cand.reason = "known", "on MalwareBazaar before upload"
         cand.save()
         print(cand.sha256 + " is already on MalwareBazaar; marked known")

@@ -26,6 +26,7 @@ from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
 from processing import *
 from storage import *
+from utils.safe_http import crawl_session
 from utils import (SubCrawlBanner, SubCrawlColors, SubCrawlHelpers,
                    SubCrawlLogger, SubCrawlLoggerLevels)
 
@@ -58,6 +59,7 @@ process_processing_modules = None  # used in the scraper process
 init_pages = []  # initial found pages by splitting the url
 crawl_pages = []  # found pages by scraping the initial urls
 host_checks = {}  # host -> reason it is blocked, or None (per scraper process)
+crawl_http = None  # requests session per scraper process, see http_session()
 last_request = {}  # host -> time of the last request (per scraper process)
 
 storage_modules = []
@@ -318,6 +320,14 @@ def blocked_reason(url, cfg):
     return reason
 
 
+def http_session():
+    """This process's crawl session (connect-time public-address check)."""
+    global crawl_http
+    if crawl_http is None:
+        crawl_http = crawl_session(bool(process_cfg["crawler"].get("allow_private_targets")))
+    return crawl_http
+
+
 def wait_for_host(url, cfg):
     """Sleep so requests to one host are at least per_host_delay seconds apart."""
     host = urlparse(url).netloc
@@ -340,7 +350,7 @@ def scrape(start_url, s_data, depth=0):
         request_start = datetime.datetime.now()
         logger.debug("[ENGINE] Scanning URL: " + SubCrawlHelpers.defang_url(start_url))
         # stream=True so the size and time caps apply before the body is downloaded.
-        resp = requests.get(start_url, timeout=SubCrawlHelpers.get_config(
+        resp = http_session().get(start_url, timeout=SubCrawlHelpers.get_config(
             process_cfg, "crawler", "http_request_timeout"),
             headers=SubCrawlHelpers.get_config(process_cfg, "crawler",
                                                "headers"),

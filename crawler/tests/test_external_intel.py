@@ -1,4 +1,5 @@
 # ExternalIntel lookups, offline: abuse.ch and VirusTotal are faked.
+import pytest
 import json
 import logging
 import os
@@ -61,7 +62,8 @@ def test_same_file_is_looked_up_once(monkeypatch):
 
     def fake_post(url, **kwargs):
         posts.append(url)
-        return _Resp({"query_status": "no_results"})
+        miss = "hash_not_found" if url == intel.ExternalIntelProcessing.bazaar_api_url else "no_results"
+        return _Resp({"query_status": miss})
 
     monkeypatch.setattr(intel.requests, "post", fake_post)
     proc = _intel(monkeypatch)
@@ -125,3 +127,12 @@ def test_scan_never_submits(monkeypatch, caplog):
     proc.process("http://a.test/x.exe", PE)
     assert posts == [intel.ExternalIntelProcessing.urlhaus_api_url,
                      intel.ExternalIntelProcessing.bazaar_api_url]  # lookups only
+
+
+@pytest.mark.parametrize("answer", ["no_api_key", "unknown_auth_key", "illegal_hash", None])
+def test_unexpected_answers_are_failures_not_not_found(monkeypatch, answer):
+    monkeypatch.setenv("ABUSECH_AUTH_KEY", "k")
+    monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
+    monkeypatch.setattr(intel.requests, "post", lambda url, **kw: _Resp({"query_status": answer}))
+    result = _intel(monkeypatch).process("http://a.test/x.exe", PE)
+    assert not any("not found" in m for m in result.get("matches", []))

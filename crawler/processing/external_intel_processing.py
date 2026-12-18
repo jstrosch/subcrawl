@@ -128,6 +128,10 @@ class ExternalIntelProcessing(DefaultProcessing):
         post_data = {'sha256_hash': sha256}
         resp = requests.post(self.urlhaus_api_url, data=post_data, headers=self.auth_headers(), timeout=self.TIMEOUT)
         results = self._json(resp)
+        # Only these two answers mean anything; an auth or rate-limit answer
+        # must not read as "not found" (it would queue a false candidate).
+        if results.get("query_status") not in ("ok", "no_results"):
+            raise RuntimeError("URLhaus answered " + str(results.get("query_status")))
 
         if results["query_status"] == "ok":
             status = "FOUND - "
@@ -149,6 +153,8 @@ class ExternalIntelProcessing(DefaultProcessing):
         post_data = {'query':'get_info','hash': sha256}
         resp = requests.post(self.bazaar_api_url, data=post_data, headers=self.auth_headers(), timeout=self.TIMEOUT)
         results = self._json(resp)
+        if results.get("query_status") not in ("ok", "hash_not_found"):
+            raise RuntimeError("MalwareBazaar answered " + str(results.get("query_status")))
 
         if results["query_status"] == "ok":
             sig = "no sig"

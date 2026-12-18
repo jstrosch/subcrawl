@@ -87,6 +87,7 @@ def engine(monkeypatch):
     sc.crawl_pages.clear()
     sc.init_pages.clear()
     sc.host_checks.clear()
+    sc.crawl_http = None
     return sc
 
 
