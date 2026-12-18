@@ -152,3 +152,34 @@ def test_pending_carries_on_after_a_failure(env, capsys):
 def test_hash_and_pending_are_exclusive(env):
     with pytest.raises(SystemExit):
         submit.main(["bazaar", SHA, "--pending"])
+
+
+def test_status_records_when_a_submission_goes_public(env, capsys):
+    assert submit.main(["bazaar", SHA]) == 0
+    assert _cand().submitted_at is not None
+    assert submit.main(["status"]) == 0  # still held: get_info says hash_not_found
+    assert "not yet" in capsys.readouterr().out and _cand().published_at is None
+
+    env["answers"]["get_info"] = {"query_status": "ok", "data": [{"signature": "Lumma"}]}
+    assert submit.main(["status"]) == 0
+    assert "(Lumma)" in capsys.readouterr().out
+    assert _cand().published_at is not None and _cand().signature == "Lumma"
+
+
+def test_old_database_gets_the_new_columns(tmp_path):
+    import sqlite3
+    import subprocess
+    import sys
+    import os
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE candidate (id INTEGER PRIMARY KEY, sha256 VARCHAR(255) UNIQUE, "
+                "file_type TEXT, size INTEGER, first_seen DATETIME, urls TEXT, labels TEXT, "
+                "urlhaus VARCHAR(255), status VARCHAR(255), reason TEXT)")
+    con.commit()
+    con.close()
+    subprocess.run([sys.executable, "-c", "from utils import ensure_tables; ensure_tables(); ensure_tables()"],
+                   cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                   env=dict(os.environ, SUBCRAWL_DB=str(path)), check=True)
+    cols = {r[1] for r in sqlite3.connect(path).execute("PRAGMA table_info(candidate)")}
+    assert {"submitted_at", "published_at", "signature"} <= cols

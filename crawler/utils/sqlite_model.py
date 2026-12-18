@@ -60,8 +60,18 @@ class Candidate(BaseModel):
     urlhaus = CharField(null=True)      # URLhaus status at scan time
     status = CharField(default="new")   # new | skipped | submitted | known
     reason = TextField(null=True)       # why it was skipped, or the upload answer
+    # MalwareBazaar holds uploads before publishing them; `submit.py status` fills these.
+    submitted_at = DateTimeField(null=True)
+    published_at = DateTimeField(null=True)  # first time our check saw it public
+    signature = CharField(null=True)         # MalwareBazaar's family name, once public
 
 
 def ensure_tables():
-    """Create the tables on a new, empty database (safe to call repeatedly)."""
+    """Create the tables, and add columns newer code expects (safe to call repeatedly)."""
     db.create_tables([Domain, Url, Extension, Tag, DomainTag, Candidate], safe=True)
+    have = {c.name for c in db.get_columns("candidate")}
+    missing = [f for f in Candidate._meta.sorted_fields if f.column_name not in have]
+    if missing:
+        from playhouse.migrate import SqliteMigrator, migrate
+        migrator = SqliteMigrator(db)
+        migrate(*[migrator.add_column("candidate", f.column_name, f) for f in missing])

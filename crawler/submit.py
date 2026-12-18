@@ -9,6 +9,7 @@ bytes (exactly what the scan saw) to MalwareBazaar on Josh's say.
   python submit.py skip <#, sha256 or prefix> --reason "why"
   python submit.py bazaar <#, sha256 or prefix> [--tag TAG ...] [--dry-run] [--force]
   python submit.py bazaar --pending [--dry-run]   (everything not skipped)
+  python submit.py status   (MalwareBazaar holds uploads before publishing them)
 """
 import argparse
 import json
@@ -86,7 +87,47 @@ def cmd_list(args):
             print("    url:     " + defang(url))
         if cand.reason:
             print("    note:    " + cand.reason)
+        if cand.status in ("submitted", "known"):
+            print("    public:  " + public_line(cand))
     return 0
+
+
+def public_line(cand):
+    if cand.published_at:
+        return "since %s UTC%s" % (cand.published_at.strftime("%Y-%m-%d %H:%M"),
+                                   " (" + cand.signature + ")" if cand.signature else "")
+    since = cand.submitted_at or cand.first_seen
+    hours = int((utcnow() - since).total_seconds() // 3600)
+    return "not yet (%s); run: python submit.py status" % (
+        "%d days" % (hours // 24) if hours >= 48 else "%d hours" % hours)
+
+
+def cmd_status(args):
+    """Recheck submitted and known files: MalwareBazaar publishes uploads only after a hold."""
+    key = os.environ.get("ABUSECH_AUTH_KEY")
+    if not key:
+        print("ABUSECH_AUTH_KEY is not set", file=sys.stderr)
+        return 1
+    rows = list(Candidate.select().where(Candidate.status.in_(["submitted", "known"]))
+                .order_by(Candidate.first_seen))
+    if not rows:
+        print("Nothing submitted yet.")
+        return 0
+    failed = 0
+    for cand in rows:
+        if not cand.published_at:
+            try:
+                answer = _post(BAZAAR_API, key, data={"query": "get_info", "hash": cand.sha256})
+            except Exception as e:
+                print("[%d] %s  check failed: %s" % (cand.id, cand.sha256, e))
+                failed += 1
+                continue
+            if answer.get("query_status") == "ok":
+                cand.published_at = utcnow()
+                cand.signature = ((answer.get("data") or [{}])[0] or {}).get("signature")
+                cand.save()
+        print("[%d] %s  %s  public: %s" % (cand.id, cand.sha256, cand.status, public_line(cand)))
+    return 1 if failed else 0
 
 
 def cmd_skip(args):
@@ -221,7 +262,8 @@ def upload_one(cand, args, cfg, key):
     status = answer.get("query_status", "no answer")
     print("MalwareBazaar: " + status)
     if status == "inserted":
-        cand.status, cand.reason = "submitted", "inserted " + utcnow().strftime("%Y-%m-%d %H:%M UTC")
+        cand.status, cand.submitted_at = "submitted", utcnow()
+        cand.reason = "inserted " + cand.submitted_at.strftime("%Y-%m-%d %H:%M UTC")
         cand.save()
         return "inserted"
     if status == "file_already_known":
@@ -248,6 +290,7 @@ def main(argv=None):
                           help="extra tag you confirmed (repeatable; with --pending it goes on every file)")
     p_bazaar.add_argument("--dry-run", action="store_true", help="show what would be sent; send nothing")
     p_bazaar.add_argument("--force", action="store_true", help="send even if over %d days old" % FRESH_DAYS)
+    sub.add_parser("status", help="recheck whether submitted files are public on MalwareBazaar yet")
     args = parser.parse_args(argv)
 
     ensure_tables()
@@ -257,7 +300,7 @@ def main(argv=None):
         except Exception as e:
             print("Upload stopped: " + str(e), file=sys.stderr)
             return 1
-    return {"list": cmd_list, "skip": cmd_skip}[args.command](args)
+    return {"list": cmd_list, "skip": cmd_skip, "status": cmd_status}[args.command](args)
 
 
 if __name__ == "__main__":
