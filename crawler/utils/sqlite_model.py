@@ -8,6 +8,11 @@ import datetime
 db = SqliteDatabase(os.environ.get('SUBCRAWL_DB') or 'utils/subcrawl.db')
 
 
+def utcnow():
+    """Naive UTC time (what the tables store), without the deprecated utcnow()."""
+    return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+
+
 class BaseModel(Model):
     class Meta:
         database = db
@@ -24,7 +29,7 @@ class Url(BaseModel):
     status_code = IntegerField()
     title = CharField(null=True)
     sha256 = CharField()
-    last_check = DateTimeField(default=datetime.datetime.utcnow)
+    last_check = DateTimeField(default=utcnow)
 
 
 class Extension(BaseModel):
@@ -49,7 +54,7 @@ class Candidate(BaseModel):
     sha256 = CharField(unique=True)
     file_type = TextField(null=True)
     size = IntegerField()
-    first_seen = DateTimeField(default=datetime.datetime.utcnow)
+    first_seen = DateTimeField(default=utcnow)
     urls = TextField(default="[]")      # JSON list of every URL it was seen at
     labels = TextField(default="[]")    # JSON list of ClamAV and YARA labels
     urlhaus = CharField(null=True)      # URLhaus status at scan time

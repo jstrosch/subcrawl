@@ -1,0 +1,109 @@
+# submit.py bazaar: uploads the stored bytes on Josh's say. APIs are faked.
+import datetime
+import hashlib
+import json
+
+import pytest
+
+import submit
+from utils import Candidate, ensure_tables
+
+FILE = b"MZ\x90\x00 fake payload for upload tests"
+SHA = hashlib.sha256(FILE).hexdigest()
+DOTNET = "pe32 executable (console) intel 80386 mono/.net assembly, for ms windows"
+
+
+class _Resp:
+    def __init__(self, data, status=200):
+        self._data, self.status_code = data, status
+
+    def json(self):
+        return self._data
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    ensure_tables()
+    Candidate.delete().execute()
+    (tmp_path / SHA).write_bytes(FILE)
+    cfg = {"candidates": {"folder": str(tmp_path)},
+           "crawler": {"pe_magics": ["pe32"], "office_magics": []}}
+    monkeypatch.setattr(submit, "load_config", lambda: cfg)
+    monkeypatch.setenv("ABUSECH_AUTH_KEY", "abuse-test-key")
+    calls = []
+    answers = {"get_info": {"query_status": "hash_not_found"},
+               "url": {"query_status": "ok", "urlhaus_reference": "https://urlhaus.abuse.ch/url/1/"},
+               "upload": {"query_status": "inserted"}}
+
+    def fake_post(url, headers=None, timeout=None, data=None, files=None):
+        kind = "url" if url == submit.URLHAUS_URL_API else ("upload" if files else "get_info")
+        calls.append({"kind": kind, "headers": headers, "data": data, "files": files})
+        return _Resp(answers[kind])
+
+    monkeypatch.setattr(submit.requests, "post", fake_post)
+    Candidate.create(sha256=SHA, file_type=DOTNET, size=len(FILE),
+                     urls=json.dumps(["http://h.test/a.exe"]), urlhaus="found")
+    return {"calls": calls, "answers": answers, "folder": tmp_path}
+
+
+def _cand():
+    return Candidate.get(Candidate.sha256 == SHA)
+
+
+def test_upload_sends_stored_bytes_tags_and_reference(env):
+    assert submit.main(["bazaar", SHA[:10], "--tag", "HackTool", "--tag", "exe"]) == 0
+    upload = [c for c in env["calls"] if c["kind"] == "upload"][0]
+    assert upload["headers"] == {"Auth-Key": "abuse-test-key"}
+    assert upload["files"]["file"] == (SHA, FILE)
+    meta = json.loads(upload["data"]["json_data"])
+    assert meta["tags"] == ["exe", ".NET", "MSIL", "HackTool"]  # file-type tags first, no repeats
+    assert meta["delivery_method"] == "web_download" and meta["anonymous"] == 0
+    assert meta["references"] == {"urlhaus": ["https://urlhaus.abuse.ch/url/1/"]}
+    assert "hxxp://h[.]test/a.exe" in meta["context"]["comment"]
+    assert _cand().status == "submitted"
+
+
+def test_dry_run_sends_nothing(env, capsys):
+    assert submit.main(["bazaar", SHA, "--dry-run"]) == 0
+    assert "upload" not in [c["kind"] for c in env["calls"]]
+    assert "Dry run" in capsys.readouterr().out
+    assert _cand().status == "new"
+
+
+def test_uploaded_meanwhile_is_marked_known(env):
+    env["answers"]["get_info"] = {"query_status": "ok"}
+    assert submit.main(["bazaar", SHA]) == 1
+    assert "upload" not in [c["kind"] for c in env["calls"]]
+    assert _cand().status == "known"
+
+
+@pytest.mark.parametrize("change", ["skipped", "submitted", "old", "tampered", "bad_tag"])
+def test_refused_without_sending(env, change):
+    argv = ["bazaar", SHA]
+    cand = _cand()
+    if change in ("skipped", "submitted"):
+        cand.status = change
+        cand.save()
+    elif change == "old":
+        cand.first_seen = datetime.datetime(2020, 1, 1)
+        cand.save()
+    elif change == "tampered":
+        (env["folder"] / SHA).write_bytes(FILE + b"x")
+    else:
+        argv += ["--tag", "bad/tag"]
+    assert submit.main(argv) == 1
+    assert "upload" not in [c["kind"] for c in env["calls"]]
+
+
+def test_old_file_goes_with_force(env):
+    cand = _cand()
+    cand.first_seen = datetime.datetime(2020, 1, 1)
+    cand.save()
+    assert submit.main(["bazaar", SHA, "--force"]) == 0
+
+
+def test_rejected_upload_stays_new(env, capsys):
+    env["answers"]["upload"] = {"query_status": "user_blacklisted"}
+    assert submit.main(["bazaar", SHA]) == 1
+    assert "user_blacklisted" in capsys.readouterr().out
+    assert _cand().status == "new"
