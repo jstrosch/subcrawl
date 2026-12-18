@@ -163,6 +163,7 @@ def cmd_list(args, cfg):
     label_text = {c.id: cut(short_labels(c) or "-", 30) for c in rows}
     tag_w = min(24, max(len(t) for t in tag_text.values()))
     label_w = max(len(t) for t in label_text.values())
+    id_w = max(len("[%d]" % c.id) for c in rows)
     last_host = None
     for cand in sorted(rows, key=lambda c: (host_of(c), c.id)):
         if host_of(cand) != last_host:
@@ -178,8 +179,8 @@ def cmd_list(args, cfg):
         more = " (+%d more)" % (len(urls) - 1) if len(urls) > 1 else ""
         where = defang(urls[0]) if urls else cut("; ".join(
             label.partition(": ")[2] for label in json.loads(cand.labels) if label.startswith("Source: ")), 60)
-        print("  [%d] %-9s %-*s  %-*s  %3dd%s  %s%s" % (
-            cand.id, cand.status, tag_w, cut(tag_text[cand.id], tag_w), label_w, label_text[cand.id],
+        print("  %-*s %-9s %-*s  %-*s  %3dd%s  %s%s" % (
+            id_w, "[%d]" % cand.id, cand.status, tag_w, cut(tag_text[cand.id], tag_w), label_w, label_text[cand.id],
             age, "!" if age >= FRESH_DAYS else " ", where, more))
     print("\n%d candidate(s). Details: submit.py show <n>. Over %d days old: marked !"
           % (len(rows), FRESH_DAYS))
