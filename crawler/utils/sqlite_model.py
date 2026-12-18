@@ -65,6 +65,8 @@ class Candidate(BaseModel):
     published_at = DateTimeField(null=True)  # first time our check saw it public
     signature = CharField(null=True)         # MalwareBazaar's family name, once public
     tags = TextField(null=True)              # JSON list of tags from the file type, set at scan
+    # JSON {url: {"reached": seed|parent|link|manual, "source": label}}: how each URL was found
+    origins = TextField(default="{}")
 
 
 def ensure_tables():

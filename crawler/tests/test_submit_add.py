@@ -128,3 +128,32 @@ def test_list_columns_line_up_past_nine(env, capsys):
     submit.main(["list"])
     rows = [line for line in capsys.readouterr().out.splitlines() if line.startswith("  [")]
     assert len({line.index("new") for line in rows}) == 1
+
+
+def test_yield_counts_per_source_and_way_reached(env, capsys):
+    def cand(n, origin, status="new", published=False, urls=True):
+        url = "http://h%d.test/a" % n
+        Candidate.create(sha256="%064x" % (100 + n), size=1, status=status,
+                         urls=json.dumps([url] if urls else []),
+                         origins=json.dumps({url: origin} if origin else {}),
+                         published_at=submit.utcnow() if published else None)
+    cand(1, {"reached": "seed", "source": "urlhaus"}, "submitted", published=True)
+    cand(2, {"reached": "seed", "source": "urlhaus"}, "known")
+    cand(3, {"reached": "link", "source": "urlhaus"}, "submitted")
+    cand(4, None)  # from before origins were recorded
+    submit.main(["add", env["src"], "--source", "x"])
+    capsys.readouterr()
+    assert submit.main(["yield"]) == 0
+    lines = {tuple(line.split()[:2]): line.split()[2:] for line in capsys.readouterr().out.splitlines()[1:6]
+             if line.strip()}
+    assert lines[("urlhaus", "seed")] == ["2", "1", "1", "1", "0", "0"]
+    assert lines[("urlhaus", "link")] == ["1", "1", "0", "0", "0", "0"]
+    assert lines[("unknown", "unknown")][0] == "1"
+    assert lines[("manual", "manual")][0] == "1"
+
+
+def test_crawled_file_noted_by_hand_keeps_its_crawl_origin(env, capsys):
+    Candidate.create(sha256=SHA, size=len(PE), urls=json.dumps(["http://h.test/a.exe"]),
+                     origins=json.dumps({"http://h.test/a.exe": {"reached": "seed", "source": "urlhaus"}}))
+    submit.main(["add", env["src"], "--source", "unpacked by hand"])
+    assert submit.origin_of(Candidate.get(Candidate.sha256 == SHA)) == ("urlhaus", "seed")

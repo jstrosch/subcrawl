@@ -102,3 +102,13 @@ def test_skip_needs_a_unique_prefix(tmp_path):
                                cwd=CRAWLER_DIR, env=env, capture_output=True, text=True)
     assert by_number.returncode == 0 and SHA in by_number.stdout
     assert "[1] " in _run(tmp_path, "import submit; submit.main(['list', '--all'])")
+
+
+def test_origins_are_kept_per_url(tmp_path):
+    first = dict(_entry("http://h.test/a.exe"), reached="seed", source="urlhaus")
+    second = dict(_entry("http://g.test/bins/b.exe"), reached="link", source="otx")
+    _store(tmp_path, [first, second, _entry("http://h.test/a.exe")])
+    con = sqlite3.connect(tmp_path / "subcrawl.db")
+    [(origins,)] = con.execute("SELECT origins FROM candidate").fetchall()
+    assert json.loads(origins) == {"http://h.test/a.exe": {"reached": "seed", "source": "urlhaus"},
+                                   "http://g.test/bins/b.exe": {"reached": "link", "source": "otx"}}

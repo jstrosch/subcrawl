@@ -98,6 +98,8 @@ class ElasticStorage(DefaultStorage):
                         'http.signature': url_content['signature'],
                         'http.response.title': url_content['data']['title'],
                         'http.response.status_code': url_content['data']['resp']['status_code'],
+                        'subcrawl.reached': url_content.get('reached', ''),
+                        'subcrawl.source': url_content.get('source', ''),
                     }
 
                     for header in url_content['data']['resp']['headers']:

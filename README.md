@@ -151,6 +151,7 @@ python submit.py unskip 14
 python submit.py bazaar 14 --dry-run                                         # then without --dry-run
 python submit.py bazaar --pending --type exe [--dry-run]                     # everything waiting, filtered
 python submit.py status                                                      # has MalwareBazaar published it yet?
+python submit.py yield                                                       # files found per seed source (seed lines: 'url source')
 python submit.py add samples/stage2.bin --source "stage 2 of a PS loader" --tag Remcos  # a file you extracted; then show/bazaar it
 ```
 

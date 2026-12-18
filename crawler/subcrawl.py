@@ -57,6 +57,8 @@ process_cfg = None  # used in the scraper processes
 process_processing_modules = None  # used in the scraper process
 
 init_pages = []  # initial found pages by splitting the url
+process_reached = {}  # url -> seed | parent, for the scraper process
+process_source = "unknown"  # where this run's seeds came from (--source)
 crawl_pages = []  # found pages by scraping the initial urls
 host_checks = {}  # host -> reason it is blocked, or None (per scraper process)
 crawl_http = None  # requests session per scraper process, see http_session()
@@ -148,12 +150,16 @@ def main(argv):
     logger.info("[ENGINE] Parsing input sources...")
 
     # region gather input URLs
+    # Each seed may name its source ("url source"); a host seen from several sources gets all of them.
+    default_source = options.source or ("kafka" if options.kafka else seed_label(options.file_path))
+    host_sources = dict()
     if options.kafka and consumer:
         logger.info("[ENGINE] Using Kafka queue for URL processing...")
         for message in consumer:
-            url = message.value
+            url, source = read_seed(message.value, default_source)
             if SubCrawlHelpers.is_valid_url(url):
                 parsed = urlparse(url)
+                host_sources.setdefault(parsed.netloc, set()).add(source)
                 if parsed.netloc not in scraped_domains:
                     # Keep the full URL: its file is fetched, then its folders walked.
                     scrape_urls.add(url)
@@ -167,8 +173,11 @@ def main(argv):
             with open(options.file_path, 'r') as f:
                 for url in f:
                     try:
-                        url = url.strip()
+                        url, source = read_seed(url, default_source)
+                        if not url:
+                            continue
                         parsed = urlparse(url)
+                        host_sources.setdefault(parsed.netloc, set()).add(source)
                         if parsed.netloc not in scraped_domains:
                             # Keep the full URL: its file is fetched, then its folders walked.
                             scrape_urls.add(url)
@@ -190,7 +199,10 @@ def main(argv):
 
     domain_urls = dict()
     distinct_urls = list()
+    # How each URL was reached, for submit.py yield: the seed itself, or one of its parent folders.
+    reached = dict()
     for start_url in scrape_urls:
+        reached.setdefault(start_url, "seed")
         # A seed that names a file (any type, with or without an extension) is
         # fetched itself; then its folders are walked as before.
         if has_resource(start_url):
@@ -217,6 +229,7 @@ def main(argv):
 
                 logger.debug("Generated new URL: " + SubCrawlHelpers.defang_url(tmp_url))
 
+                reached.setdefault(tmp_url, "parent")
                 if tmp_url not in distinct_urls:
                     distinct_urls.append(tmp_url)
                     domain_urls.setdefault(parsed.netloc, []).append(tmp_url)
@@ -237,8 +250,11 @@ def main(argv):
         url_list = list()
         for url in domain_urls[domain]:
             url_list.append(url)
-        list_of_domains.append((url_list, global_cfg, processing_modules))
+        list_of_domains.append((url_list, global_cfg, processing_modules,
+                                {u: reached.get(u, "parent") for u in url_list},
+                                source_label(host_sources.get(domain), default_source)))
 
+    new_payloads = set()  # files MalwareBazaar lacked, for the closing line
     # batch defines amount of domains to scan before calling storage modules
     for batch_urls in chunks(list_of_domains,
                              SubCrawlHelpers.get_config(global_cfg, "crawler",
@@ -259,7 +275,16 @@ def main(argv):
 
         for s_module in storage_modules:
             s_module.store_result(scrape_data)
+        new_payloads.update(e.get("sha256") for entries in scrape_data.values() for e in entries
+                            if bazaar_state(e.get("modules") or {}) == "new")
 
+    if not any(type(m).__name__ == "ExternalIntelProcessing" for m in processing_modules):
+        pass  # no MalwareBazaar lookups this run, so nothing to say about new files
+    elif new_payloads:
+        logger.info(BRIGHT_RED + "[RESULT] %d new file(s) MalwareBazaar doesn't have; review with: "
+                    "python submit.py list" % len(new_payloads) + SubCrawlColors.RESET)
+    else:
+        logger.info("[RESULT] No new files for MalwareBazaar this run")
     elapsed = datetime.datetime.now() - start_time
     logger.info("Execution time (D:H:M:S): %02d:%02d:%02d:%02d" % (elapsed.days, elapsed.seconds // 3600, elapsed.seconds // 60 % 60, elapsed.seconds % 60))
 
@@ -267,10 +292,15 @@ def main(argv):
 
 
 def scrape_manager(data):
-    domain_urls, cfg, processing_modules = data
+    domain_urls, cfg, processing_modules, url_reached, url_source = data
     global process_cfg
     global init_pages
     global process_processing_modules
+    global process_reached
+    global process_source
+
+    process_reached = url_reached
+    process_source = url_source
 
     process_cfg = cfg
     init_pages = domain_urls
@@ -426,7 +456,7 @@ def scrape(start_url, s_data, depth=0):
                     try:  # a log line must never cost the crawl result
                         line = summary_line(start_url, content, module_results)
                         if line:
-                            logger.info(line)
+                            logger.info(result_color(module_results) + line + SubCrawlColors.RESET)
                     except Exception as e:
                         logger.debug("[ENGINE] summary line: " + str(e))
 
@@ -453,7 +483,10 @@ def scrape(start_url, s_data, depth=0):
                             'status_code': resp.status_code if resp else '',
                         },
                     },
-                    "modules": {}
+                    "modules": {},
+                    # Followed from a page (depth > 0) unless it was a seed or a parent folder.
+                    'reached': process_reached.get(start_url, "link") if depth == 0 else "link",
+                    'source': process_source,
                 }
 
                 scrape_entry["modules"] = module_results
@@ -467,6 +500,28 @@ def scrape(start_url, s_data, depth=0):
     return {"crawl_pages": crawl_pages, "scrape_data": json.dumps(scrape_domain)}
 
 
+def bazaar_state(module_results):
+    """new (a payload MalwareBazaar lacks: a candidate), known, unknown (lookup failed or
+    skipped), or page (a match that isn't a payload)."""
+    if not module_results.get("PayloadProcessing"):
+        return "page"
+    matches = (module_results.get("ExternalIntelProcessing") or {}).get("matches") or []
+    if "Bazaar: not found" in matches:
+        return "new"
+    if any(m.startswith("Bazaar: found") for m in matches):
+        return "known"
+    return "unknown"
+
+
+BRIGHT_RED = '\033[1;91m'
+
+
+def result_color(module_results):
+    """Colour of a [RESULT] line: what it means for uploading."""
+    return {"new": BRIGHT_RED, "known": SubCrawlColors.GREEN, "unknown": SubCrawlColors.YELLOW,
+            "page": SubCrawlColors.CYAN}[bazaar_state(module_results)]
+
+
 def summary_line(url, content, module_results):
     """One complete log line per interesting file, so lines from parallel
     workers still read on their own. None if nothing was found."""
@@ -476,7 +531,8 @@ def summary_line(url, content, module_results):
     if not (payload or clam or yara_hits):
         return None
     intel = module_results.get("ExternalIntelProcessing") or {}
-    parts = ["[RESULT] %-10s" % (payload.get("label") or "page"),
+    parts = [("[RESULT] NEW " if bazaar_state(module_results) == "new" else "[RESULT] ") +
+             "%-10s" % (payload.get("label") or "page"),
              SubCrawlHelpers.defang_url(url), SubCrawlHelpers.get_sha256(content)[:12]]
     if clam:
         parts.append("ClamAV: " + str(clam))
@@ -484,6 +540,24 @@ def summary_line(url, content, module_results):
         parts.append("YARA: " + ", ".join(map(str, yara_hits)))
     parts.extend(intel.get("matches") or [])
     return "  ".join(parts)
+
+
+def read_seed(line, default):
+    """(url, source) from a seed line: "url" or "url source". URLs have no spaces."""
+    parts = (line or "").split()
+    if not parts:
+        return "", default
+    return parts[0], (parts[1] if len(parts) > 1 else default)
+
+
+def source_label(sources, default):
+    """Every source that named this host, e.g. otx+urlhaus."""
+    return "+".join(sorted(sources)) if sources else default
+
+
+def seed_label(path):
+    """A seed file's name without folders or extension, e.g. urls/urlhaus_2026-12-18.txt -> urlhaus_2026-12-18."""
+    return os.path.splitext(os.path.basename(path or ""))[0] or "file"
 
 
 def has_resource(url):
@@ -545,6 +619,10 @@ def setup_args(argv):
     parser.add_argument('-p', '--processing', action="store", dest="processing_modules", help="Processing modules to be executed comma separated.")
 
     parser.add_argument('-s', '--storage', action="store", dest="storage_modules", help="Storage modules to be executed comma separated.")
+
+    parser.add_argument('--source', action="store", dest="source",
+                        help="Source for seed lines that don't name one (a line may be 'url source'); "
+                             "default: kafka, or the seed file's name. Shown in submit.py yield.")
 
     parser.add_argument('--allow-private', action="store_true", dest="allow_private", help="Allow crawling hosts on loopback or private addresses (testing only).")
 
