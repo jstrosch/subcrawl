@@ -238,8 +238,6 @@ def main(argv):
     # endregion
 
     expand = dict(global_cfg.get("expand") or {})
-    if options.max_guesses:
-        expand["max_guesses"] = options.max_guesses
     expand["enabled"] = bool(options.expand)
     global_cfg["expand"] = expand
     if options.dry_run:
@@ -759,9 +757,6 @@ def setup_args(argv):
     parser.add_argument('--expand', action="store_true", dest="expand",
                         help="On hosts that served a payload, also try common folders and ports "
                              "(the expand section of config.yml). Off by default.")
-
-    parser.add_argument('--max-guesses', action="store", type=int, dest="max_guesses",
-                        help="With --expand: most requests per host for guesses (default: config, 60).")
 
     parser.add_argument('--dry-run', action="store_true", dest="dry_run",
                         help="Print the plan (hosts, seed URLs, most guesses) and send nothing.")
