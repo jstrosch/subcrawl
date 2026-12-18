@@ -9,6 +9,100 @@ from utils import SubCrawlColors, SubCrawlHelpers
 from .default_processing import DefaultProcessing
 
 
+# (kind, config key, log label, saved-file suffix), checked in order. MSI comes
+# before Office: both are Compound Document files.
+KINDS = [("pe", "pe_magics", "PE file", None), ("msi", "msi_magics", "MSI", ".msi.bin"),
+         ("archive", "archive_magics", "Archive", ".archive.bin"), ("php", "php_magics", "PHP", ".php.bin"),
+         ("office", "office_magics", "Doc", ".office.bin"), ("elf", "elf_magics", "ELF", ".elf.bin"),
+         ("java", "java_magics", "Java", ".jar.bin"), ("lnk", "lnk_magics", "LNK", ".lnk.bin")]
+
+# Scripts look like plain text to libmagic, so they're recognised by the URL's
+# extension (or a shebang) and count only with download/execute markers, so
+# that library JavaScript or a harmless shell script isn't a payload.
+SCRIPT_EXTS = {".ps1": "ps1", ".psm1": "ps1", ".js": "js", ".jse": "js", ".vbs": "vbs",
+               ".vbe": "vbs", ".hta": "hta", ".bat": "bat", ".cmd": "bat", ".sh": "sh"}
+SCRIPT_MARKERS = {
+    "ps1": ["iex", "invoke-expression", "downloadstring", "downloadfile", "frombase64string",
+            "net.webclient", "invoke-webrequest", "start-process", "-encodedcommand"],
+    # Not ActiveXObject alone: old jQuery uses it for XMLHTTP.
+    "js": ["wscript", "shell.application", "adodb.stream", "powershell"],
+    "vbs": ["createobject", "wscript.shell", "shell.application", "msxml2.xmlhttp", "adodb.stream",
+            "powershell"],
+    "bat": ["powershell", "bitsadmin", "certutil", "mshta", "curl ", "wget ", "start /b"],
+    "sh": ["wget ", "curl ", "tftp", "busybox", "chmod +x", "chmod 777"],
+}
+SCRIPT_MARKERS["hta"] = SCRIPT_MARKERS["vbs"] + SCRIPT_MARKERS["js"]
+SCRIPT_MAX = 5 * 1024 * 1024
+
+# libmagic ELF machine text -> tag; first match wins (aarch64 before arm).
+ELF_ARCH = [("aarch64", "aarch64"), ("arm", "arm"), ("mips", "mips"), ("x86-64", "x86-64"),
+            ("80386", "x86"), ("powerpc", "ppc"), ("s/390", "s390"), ("sparc", "sparc"),
+            ("m68k", "m68k"), ("renesas sh", "sh4"), ("risc-v", "riscv")]
+ARCHIVE_TAGS = [("zip archive", "zip"), ("rar archive", "rar"), ("7-zip", "7z"),
+                ("gzip", "gz"), ("iso 9660", "iso")]
+
+
+def magic_kind(cfg, content_magic):
+    """(kind, label, suffix) for a file type known by its libmagic text, else Nones."""
+    for kind, key, label, suffix in KINDS:
+        # .get: an older config.yml without the newer keys (msi, lnk) still works;
+        # get_config would exit on a missing key.
+        magics = (cfg.get("crawler") or {}).get(key) or []
+        if any(str(m).lower() in content_magic for m in magics):
+            return kind, label, suffix
+    return None, None, None
+
+
+def script_kind(url, content, content_magic):
+    """(kind, markers found) for a script payload, else (None, [])."""
+    if "text" not in content_magic or len(content) > SCRIPT_MAX:
+        return None, []
+    path = urlparse(url).path.lower()
+    kind = next((k for ext, k in SCRIPT_EXTS.items() if path.endswith(ext)), None)
+    if kind is None and (content.startswith(b"#!") and b"sh" in content.split(b"\n", 1)[0]
+                         or "shell script" in content_magic):
+        kind = "sh"
+    if kind is None:
+        return None, []
+    text = content.decode("utf-8", errors="ignore").lower()
+    # Markers must start a word: "iex" counts, "complexity" doesn't.
+    found = [m.strip() for m in SCRIPT_MARKERS[kind]
+             if re.search(r"(?<![a-z0-9])" + re.escape(m), text)]
+    return (kind, found) if found else (None, [])
+
+
+def payload_tags(cfg, url, content, content_magic):
+    """abuse.ch tags for a payload, or None if it isn't one. Same rules as detection."""
+    kind = magic_kind(cfg, content_magic)[0]
+    if kind is None:
+        kind = script_kind(url, content, content_magic)[0]
+        return [kind] if kind else None
+    if kind == "pe":
+        tags = ["dll" if "(dll)" in content_magic else "exe"]
+        if "x86-64" in content_magic:
+            tags.append("x64")
+        if "mono/.net" in content_magic:
+            tags.extend([".NET", "MSIL"])
+        return tags
+    if kind == "office":
+        for text, tag in [("microsoft word", "doc"), ("microsoft office word", "doc"),
+                          ("microsoft excel", "xls"), ("rich text format", "rtf"),
+                          ("cdfv2 encrypted", "encrypted")]:
+            if text in content_magic:
+                return [tag]
+        return []
+    if kind == "elf":
+        return ["elf"] + [tag for text, tag in ELF_ARCH if text in content_magic][:1]
+    if kind == "msi":
+        # A legitimate remote-access installer set up to call the attacker's server;
+        # tagged so batch uploads hold it for a decision.
+        held = b"screenconnect" in content.lower() or "screenconnect" in url.lower()
+        return ["msi"] + (["ScreenConnect"] if held else [])
+    if kind == "archive":
+        return [tag for text, tag in ARCHIVE_TAGS if text in content_magic][:1]
+    return {"java": ["jar"], "lnk": ["lnk"], "php": ["php"]}.get(kind, [])
+
+
 class PayloadProcessing(DefaultProcessing):
 
     cfg = None
@@ -23,54 +117,13 @@ class PayloadProcessing(DefaultProcessing):
             os.makedirs(SubCrawlHelpers.get_config(
                          self.cfg, "crawler", "download_dir"))
 
-    # (config key, log label, saved-file suffix), checked in order. MSI comes
-    # before Office: both are Compound Document files.
-    KINDS = [("pe_magics", "PE file", None), ("msi_magics", "MSI", ".msi.bin"),
-             ("archive_magics", "Archive", ".archive.bin"), ("php_magics", "PHP", ".php.bin"),
-             ("office_magics", "Doc", ".office.bin"), ("elf_magics", "ELF", ".elf.bin"),
-             ("java_magics", "Java", ".jar.bin"), ("lnk_magics", "LNK", ".lnk.bin")]
-
-    # Scripts look like plain text to libmagic, so they're recognised by the URL's
-    # extension (or a shebang) and count only with download/execute markers, so
-    # that library JavaScript or a harmless shell script isn't a payload.
-    SCRIPT_EXTS = {".ps1": "ps1", ".psm1": "ps1", ".js": "js", ".jse": "js", ".vbs": "vbs",
-                   ".vbe": "vbs", ".hta": "hta", ".bat": "bat", ".cmd": "bat", ".sh": "sh"}
-    SCRIPT_MARKERS = {
-        "ps1": ["iex", "invoke-expression", "downloadstring", "downloadfile", "frombase64string",
-                "net.webclient", "invoke-webrequest", "start-process", "-encodedcommand"],
-        # Not ActiveXObject alone: old jQuery uses it for XMLHTTP.
-        "js": ["wscript", "shell.application", "adodb.stream", "powershell"],
-        "vbs": ["createobject", "wscript.shell", "shell.application", "msxml2.xmlhttp", "adodb.stream",
-                "powershell"],
-        "bat": ["powershell", "bitsadmin", "certutil", "mshta", "curl ", "wget ", "start /b"],
-        "sh": ["wget ", "curl ", "tftp", "busybox", "chmod +x", "chmod 777"],
-    }
-    SCRIPT_MARKERS["hta"] = SCRIPT_MARKERS["vbs"] + SCRIPT_MARKERS["js"]
-    SCRIPT_MAX = 5 * 1024 * 1024
-
+    # Kept as methods for callers and tests; the logic is module-level so
+    # ExternalIntel tags with exactly the same classification.
     def _kind(self, content_magic):
-        for key, label, suffix in self.KINDS:
-            magics = SubCrawlHelpers.get_config(self.cfg, "crawler", key) or []
-            if any(str(m).lower() in content_magic for m in magics):
-                return label, suffix
-        return None, None
+        return magic_kind(self.cfg, content_magic)
 
     def script_kind(self, url, content, content_magic):
-        """(kind, markers found) for a script payload, else (None, [])."""
-        if "text" not in content_magic or len(content) > self.SCRIPT_MAX:
-            return None, []
-        path = urlparse(url).path.lower()
-        kind = next((k for ext, k in self.SCRIPT_EXTS.items() if path.endswith(ext)), None)
-        if kind is None and (content.startswith(b"#!") and b"sh" in content.split(b"\n", 1)[0]
-                             or "shell script" in content_magic):
-            kind = "sh"
-        if kind is None:
-            return None, []
-        text = content.decode("utf-8", errors="ignore").lower()
-        # Markers must start a word: "iex" counts, "complexity" doesn't.
-        found = [m.strip() for m in self.SCRIPT_MARKERS[kind]
-                 if re.search(r"(?<![a-z0-9])" + re.escape(m), text)]
-        return (kind, found) if found else (None, [])
+        return script_kind(url, content, content_magic)
 
     def process(self, url, content):
         payload = {}
@@ -78,7 +131,7 @@ class PayloadProcessing(DefaultProcessing):
         content_magic = magic.from_buffer(content).lower()
         matches = content_magic
 
-        label, file_ext = self._kind(content_magic)
+        _, label, file_ext = self._kind(content_magic)
         if label == "PE file":
             if "(dll)" in content_magic:
                 file_ext = ".dll.bin"

@@ -94,8 +94,9 @@ def test_office_tags_match_lowercase_magic(monkeypatch):
     monkeypatch.delenv("ABUSECH_AUTH_KEY", raising=False)
     monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
     proc = _intel(monkeypatch)
-    assert proc._tags("composite document file v2 document, microsoft excel") == ["xls"]
-    assert proc._tags("ascii text") is None
+    tags = lambda m: intel.payload_tags(proc.cfg, "http://x.test/f", b"", m)  # noqa: E731
+    assert tags("composite document file v2 document, microsoft excel") == ["xls"]
+    assert tags("ascii text") is None
 
 
 def test_console_storage_prints_intel_result(capsys):

@@ -6,6 +6,7 @@ import json
 from utils import SubCrawlColors, SubCrawlHelpers
 
 from .default_processing import DefaultProcessing
+from .payload_processing import payload_tags
 
 
 class ExternalIntelProcessing(DefaultProcessing):
@@ -67,7 +68,8 @@ class ExternalIntelProcessing(DefaultProcessing):
 
     def _process(self, url, content):
         content_magic = magic.from_buffer(content).lower()
-        tags = self._tags(content_magic)
+        # Every payload type PayloadProcessing detects is looked up.
+        tags = payload_tags(self.cfg, url, content, content_magic)
         if tags is None:
             return {}
 
@@ -77,32 +79,8 @@ class ExternalIntelProcessing(DefaultProcessing):
         found = self._cache[shasum]
         if not found["matches"]:
             return {}
-        return {"hash": shasum, "url": url, "signature": found["signature"], "matches": found["matches"]}
-
-    def _tags(self, content_magic):
-        """abuse.ch tags for a PE or Office file; None for anything else."""
-        tags = []
-        if content_magic and any(partial in content_magic for partial in
-               SubCrawlHelpers.get_config(self.cfg, "crawler", "pe_magics")):
-            tags.append("dll" if "(dll)" in content_magic else "exe")
-            if "x86-64" in content_magic:
-                tags.append("x64")
-            if "mono/.net" in content_magic:
-                tags.extend([".NET", "MSIL"])
-            return tags
-        if content_magic and any(partial in content_magic for partial in
-               SubCrawlHelpers.get_config(self.cfg, "crawler", "office_magics")):
-            # content_magic is lower case, so compare in lower case.
-            if "microsoft word" in content_magic or "microsoft office word" in content_magic:
-                tags.append("doc")
-            elif "microsoft excel" in content_magic:
-                tags.append("xls")
-            elif "rich text format" in content_magic:
-                tags.append("rtf")
-            elif "cdfv2 encrypted" in content_magic:
-                tags.append("encrypted")
-            return tags
-        return None
+        return {"hash": shasum, "url": url, "signature": found["signature"], "matches": found["matches"],
+                "tags": tags}
 
     def _lookup(self, sha256, url, content, tags, is_pe):
         """Ask each configured service; one failing service doesn't lose the others."""

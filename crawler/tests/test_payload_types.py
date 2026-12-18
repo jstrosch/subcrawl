@@ -43,7 +43,7 @@ def test_other_types_by_libmagic_text(proc, monkeypatch, described):
 def test_msi_is_not_mistaken_for_office(proc, monkeypatch):
     monkeypatch.setattr(payload_processing.magic, "from_buffer",
                         lambda c: "Composite Document File V2, Name of Creating Application: Microsoft, MSI Installer")
-    assert proc._kind(payload_processing.magic.from_buffer(b"").lower())[0] == "MSI"
+    assert proc._kind(payload_processing.magic.from_buffer(b"").lower())[0] == "msi"
 
 
 @pytest.mark.parametrize("url,body,kind", [
@@ -85,3 +85,35 @@ def test_which_seeds_name_a_file(sc, url, expected):
 
 def test_trim_cuts_only_the_path(sc):
     assert sc.remove_url_resource("http://arm.example.test/x/arm?a=1") == "http://arm.example.test/x/"
+
+
+@pytest.mark.parametrize("described,url,content,tags", [
+    ("ELF 32-bit LSB executable, ARM, EABI5 version 1 (SYSV), statically linked", "http://h.test/arm7", b"", ["elf", "arm"]),
+    ("ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV)", "http://h.test/a64", b"", ["elf", "aarch64"]),
+    ("ELF 32-bit MSB executable, MIPS, MIPS-I version 1 (SYSV)", "http://h.test/mips", b"", ["elf", "mips"]),
+    ("ELF 32-bit LSB executable, Intel 80386, version 1 (SYSV)", "http://h.test/i686", b"", ["elf", "x86"]),
+    ("Composite Document File V2 Document, MSI Installer", "http://h.test/a.msi", b"x", ["msi"]),
+    ("Composite Document File V2 Document, MSI Installer", "http://h.test/Bin/ScreenConnect.ClientSetup.msi", b"x",
+     ["msi", "ScreenConnect"]),
+    ("RAR archive data, v5", "http://h.test/a.rar", b"", ["rar"]),
+    ("MS Windows shortcut, Item id list present", "http://h.test/a.lnk", b"", ["lnk"]),
+    ("ASCII text", "http://h.test/a.ps1", b"IEX (New-Object Net.WebClient).DownloadString('x')", ["ps1"]),
+    ("ASCII text", "http://h.test/a.ps1", b"Write-Host hi", None),
+])
+def test_tags_for_every_type(proc, described, url, content, tags):
+    assert payload_processing.payload_tags(proc.cfg, url, content, described.lower()) == tags
+
+
+def test_external_intel_looks_up_elf_and_returns_tags(monkeypatch, proc):
+    from processing import external_intel_processing as intel
+    monkeypatch.setenv("ABUSECH_AUTH_KEY", "k")
+    monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
+
+    class R:
+        status_code = 200
+        text = '{"query_status": "no_results"}'
+
+    monkeypatch.setattr(intel.requests, "post", lambda url, **kw: R())
+    result = intel.ExternalIntelProcessing(proc.cfg, logging.getLogger("t")).process("http://h.test/x86", ELF)
+    assert result["tags"] == ["elf", "x86-64"]
+    assert "Bazaar: not found" in result["matches"]

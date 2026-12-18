@@ -183,3 +183,18 @@ def test_old_database_gets_the_new_columns(tmp_path):
                    env=dict(os.environ, SUBCRAWL_DB=str(path)), check=True)
     cols = {r[1] for r in sqlite3.connect(path).execute("PRAGMA table_info(candidate)")}
     assert {"submitted_at", "published_at", "signature"} <= cols
+
+
+def test_saved_tags_are_sent_and_screenconnect_is_held(env, capsys):
+    cand = _cand()
+    cand.tags = json.dumps(["msi", "ScreenConnect"])
+    cand.save()
+    _second(env)
+    assert submit.main(["bazaar", "--pending"]) == 0
+    out = capsys.readouterr().out
+    assert "Held: ScreenConnect" in out and "1 held, 1 inserted" in out
+    assert [c["files"]["file"][0] for c in env["calls"] if c["kind"] == "upload"] == [OTHER_SHA]
+
+    assert submit.main(["bazaar", SHA]) == 0  # by number or hash it still goes
+    meta = json.loads([c for c in env["calls"] if c["kind"] == "upload"][-1]["data"]["json_data"])
+    assert meta["tags"] == ["msi", "ScreenConnect"]

@@ -64,6 +64,7 @@ class Candidate(BaseModel):
     submitted_at = DateTimeField(null=True)
     published_at = DateTimeField(null=True)  # first time our check saw it public
     signature = CharField(null=True)         # MalwareBazaar's family name, once public
+    tags = TextField(null=True)              # JSON list of tags from the file type, set at scan
 
 
 def ensure_tables():

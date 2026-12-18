@@ -16,12 +16,11 @@ import json
 import os
 import re
 import sys
-import types
 
 import requests
 import yaml
 
-from processing.external_intel_processing import ExternalIntelProcessing
+from processing.payload_processing import payload_tags
 from utils import Candidate, SubCrawlHelpers, ensure_tables
 from utils.sqlite_model import utcnow
 
@@ -78,6 +77,8 @@ def cmd_list(args):
         stale = "  (over %d days old: MalwareBazaar wants fresh samples)" % FRESH_DAYS if age >= FRESH_DAYS else ""
         print("[%d] %s  %s  %dd%s" % (cand.id, cand.sha256, cand.status, age, stale))
         print("    type:    %s (%d bytes)" % (cand.file_type, cand.size))
+        if cand.tags and json.loads(cand.tags):
+            print("    tags:    " + ", ".join(json.loads(cand.tags)))
         if cand.status in ("new", "skipped"):
             print("    Bazaar:  not found (at scan, %s UTC)" % cand.first_seen.strftime("%Y-%m-%d %H:%M"))
         print("    URLhaus: %s (file hash)" % (cand.urlhaus or "unknown"))
@@ -152,9 +153,16 @@ def _post(url, key, **kwargs):
     return resp.json()
 
 
-def file_tags(cfg, file_type):
-    """Tags from the file type, the same rules the scan's lookups use."""
-    return ExternalIntelProcessing._tags(types.SimpleNamespace(cfg=cfg), (file_type or "").lower()) or []
+# Tags that hold a file out of --pending batches for a decision: legitimate
+# tools abused by attackers, which MalwareBazaar's policy makes a judgement call.
+HELD_TAGS = {"ScreenConnect": "legitimate remote-access tool set up by an attacker"}
+
+
+def file_tags(cfg, cand):
+    """Tags saved at scan time; older candidates fall back to their file type."""
+    if cand.tags:
+        return json.loads(cand.tags)
+    return payload_tags(cfg, "", b"", (cand.file_type or "").lower()) or []
 
 
 class Refused(Exception):
@@ -189,7 +197,13 @@ def cmd_bazaar(args, cfg):
         return 0
     outcomes = {}
     for cand in pending:
-        print("\n== " + cand.sha256)
+        print("\n== [%d] %s" % (cand.id, cand.sha256))
+        held = [t for t in json.loads(cand.tags or "[]") if t in HELD_TAGS]
+        if held:
+            outcome = "held"
+            print("Held: %s (%s). Upload it by number if you mean to." % (held[0], HELD_TAGS[held[0]]))
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
+            continue
         try:
             outcome = upload_one(cand, args, cfg, key)
         except Refused as e:
@@ -201,7 +215,7 @@ def cmd_bazaar(args, cfg):
         outcomes[outcome] = outcomes.get(outcome, 0) + 1
     print("\n%s %d candidate(s): %s" % ("Dry run of" if args.dry_run else "Sent", len(pending),
                                      ", ".join("%d %s" % (n, k) for k, n in sorted(outcomes.items()))))
-    return 0 if set(outcomes) <= {"inserted", "dry run"} else 1
+    return 0 if set(outcomes) <= {"inserted", "dry run", "held"} else 1
 
 
 def upload_one(cand, args, cfg, key):
@@ -243,7 +257,7 @@ def upload_one(cand, args, cfg, key):
             references.append(found["urlhaus_reference"])
 
     tags = []
-    for tag in file_tags(cfg, cand.file_type) + args.tag:
+    for tag in file_tags(cfg, cand) + args.tag:
         if tag not in tags:
             tags.append(tag)
     meta = {"anonymous": 0, "tags": tags, "delivery_method": "web_download",
