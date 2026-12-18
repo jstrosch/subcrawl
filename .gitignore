@@ -109,6 +109,8 @@ celerybeat.pid
 
 # Environments
 .env
+# Editor swap files (an open .env leaves its contents in one).
+*.swp
 .venv
 env/
 venv/

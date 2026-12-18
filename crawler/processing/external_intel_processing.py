@@ -28,12 +28,18 @@ class ExternalIntelProcessing(DefaultProcessing):
         self.cfg = config
         self.logger = logger
 
-        if "<" in SubCrawlHelpers.get_config(self.cfg, "external_intel", "vt_api"):
-            self.logger.info(SubCrawlColors.YELLOW + '[ExternalIntel] VirusTotal API Key not set' +
+        # Secrets come from the environment (.env), never from config.yml.
+        self.vt_api = os.environ.get("VIRUSTOTAL_API_KEY") or None
+        if self.vt_api is None:
+            self.logger.info(SubCrawlColors.YELLOW + '[ExternalIntel] VIRUSTOTAL_API_KEY not set, skipping VirusTotal' +
                                                         SubCrawlColors.RESET)
-        else:
-            self.vt_api = SubCrawlHelpers.get_config(
-                                self.cfg, "external_intel", "vt_api")
+        legacy = (self.cfg.get("external_intel") or {}).get("vt_api")
+        if legacy and "<" not in str(legacy):
+            self.logger.warning('[ExternalIntel] vt_api in config.yml is ignored; set VIRUSTOTAL_API_KEY in .env instead')
+
+        # Lookup results per SHA-256 for this process, so a file seen on
+        # several hosts costs one set of API calls.
+        self._cache = {}
 
         # One abuse.ch Auth-Key covers both URLhaus and MalwareBazaar.
         auth_key = os.environ.get("ABUSECH_AUTH_KEY") or None
@@ -64,63 +70,84 @@ class ExternalIntelProcessing(DefaultProcessing):
             return {}
 
     def _process(self, url, content):
-        payload = {}
-        content_match = True
-        signature = None
+        content_magic = magic.from_buffer(content).lower()
+        tags = self._tags(content_magic)
+        if tags is None:
+            return {}
 
         shasum = SubCrawlHelpers.get_sha256(content)
-        content_magic = magic.from_buffer(content).lower()
-        
+        # URLhaus submission is per URL and runs inside the lookup, so don't
+        # reuse a cached result while it is on.
+        if self.submit_urlhaus or shasum not in self._cache:
+            self._cache[shasum] = self._lookup(shasum, url, content, tags, "exe" in tags or "dll" in tags)
+        found = self._cache[shasum]
+        if not found["matches"]:
+            return {}
+        return {"hash": shasum, "url": url, "signature": found["signature"], "matches": found["matches"]}
+
+    def _tags(self, content_magic):
+        """abuse.ch tags for a PE or Office file; None for anything else."""
         tags = []
         if content_magic and any(partial in content_magic for partial in
                SubCrawlHelpers.get_config(self.cfg, "crawler", "pe_magics")):
-
-            if "(dll)" in content_magic:
-                tags.append("dll")
-            else:
-                tags.append("exe")
-            
+            tags.append("dll" if "(dll)" in content_magic else "exe")
             if "x86-64" in content_magic:
                 tags.append("x64")
-
             if "mono/.net" in content_magic:
-                tags.append('.NET')
-                tags.append('MSIL')
-
-            if not self.urlhaus_api is None:
-                signature = self.check_urlhaus(shasum, url, tags)
-
-            if not self.bazaar_api is None:
-                signature = self.check_bazaar(shasum, url, content, tags)
-
-            if not self.vt_api is None:
-                self.logger.info(SubCrawlColors.CYAN + "[ExternalIntel] File status on VirusTotal:\t" +
-                    self.check_virustotal(shasum) + " \t\t(" + shasum + ")" + SubCrawlColors.RESET)
-        elif content_magic and any(partial in content_magic for partial in
+                tags.extend([".NET", "MSIL"])
+            return tags
+        if content_magic and any(partial in content_magic for partial in
                SubCrawlHelpers.get_config(self.cfg, "crawler", "office_magics")):
-            
-            if "Microsoft Word" in content_magic or "Microsoft Office Word" in content_magic:
+            # content_magic is lower case, so compare in lower case.
+            if "microsoft word" in content_magic or "microsoft office word" in content_magic:
                 tags.append("doc")
-            elif "Microsoft Excel" in content_magic:
-                tags.append('xls')
-            elif "Rich Text Format" in content_magic:
-                tags.append('rtf')
-            elif "CDFV2 Encrypted" in content_magic:
-                tags.append('encrypted')
+            elif "microsoft excel" in content_magic:
+                tags.append("xls")
+            elif "rich text format" in content_magic:
+                tags.append("rtf")
+            elif "cdfv2 encrypted" in content_magic:
+                tags.append("encrypted")
+            return tags
+        return None
 
-            if not self.urlhaus_api is None:
-                signature = self.check_urlhaus(shasum, url, tags)
+    def _lookup(self, sha256, url, content, tags, is_pe):
+        """Ask each configured service; one failing service doesn't lose the others."""
+        matches = []
+        signatures = {}
+        lookups = []
+        if self.urlhaus_api is not None:
+            lookups.append(("URLhaus", lambda: self.check_urlhaus(sha256, url, tags)))
+        if self.bazaar_api is not None:
+            lookups.append(("Bazaar", lambda: self.check_bazaar(sha256, url, content, tags)))
+        if self.vt_api is not None and is_pe:
+            lookups.append(("VirusTotal", lambda: self.check_virustotal(sha256)))
 
-            if not self.bazaar_api is None:
-                signature = self.check_bazaar(shasum, url, content, tags)
+        for name, lookup in lookups:
+            try:
+                result = lookup()
+            except Exception as e:
+                self.logger.warning("[ExternalIntel] " + name + " lookup failed for " +
+                                    SubCrawlHelpers.defang_url(url) + ": " + str(e))
+                continue
+            if isinstance(result, str):  # VirusTotal reports FOUND / NOT FOUND
+                matches.append(name + ": " + result.lower())
+                continue
+            signatures[name] = result.get("signature")
+            if result.get("found"):
+                matches.append(name + ": found" + (" (" + signatures[name] + ")" if signatures[name] else ""))
+            else:
+                matches.append(name + ": not found")
 
-        else:
-            content_match = False
+        # Prefer MalwareBazaar's family name, then URLhaus's.
+        signature = signatures.get("Bazaar") or signatures.get("URLhaus")
+        return {"matches": matches, "signature": signature}
 
-        if content_match:
-            payload = {"hash": shasum, "url": url, "signature": signature}
-
-        return payload
+    @staticmethod
+    def _json(resp):
+        status = getattr(resp, "status_code", 200)
+        if status >= 400:
+            raise RuntimeError("HTTP " + str(status))
+        return json.loads(resp.text)
 
     def check_urlhaus(self, sha256, url, tags):
         status = SubCrawlColors.YELLOW + "NOT FOUND" + SubCrawlColors.CYAN
@@ -128,8 +155,7 @@ class ExternalIntelProcessing(DefaultProcessing):
         sample_found = False
         post_data = {'sha256_hash': sha256}
         resp = requests.post(self.urlhaus_api_url, data=post_data, headers=self.auth_headers(), timeout=self.TIMEOUT)
-
-        results = json.loads(resp.text)
+        results = self._json(resp)
 
         if results["query_status"] == "ok":
             status = "FOUND - "
@@ -161,7 +187,7 @@ class ExternalIntelProcessing(DefaultProcessing):
                 self.logger.info(SubCrawlColors.GREEN + "[ExternalIntel] URL Submitted on URLHaus :)" + SubCrawlColors.RESET)
             else:
                 self.logger.error(SubCrawlColors.RED + "[ExternalIntel] Problem Submitting URL on URLHaus :(\t" + r.content.decode("utf-8").replace("\n","") + SubCrawlColors.RESET)
-        return signature
+        return {"found": sample_found, "signature": signature}
 
     def check_bazaar(self, sha256, url, content, tags):
         status = SubCrawlColors.YELLOW + "NOT FOUND" + SubCrawlColors.CYAN
@@ -169,7 +195,7 @@ class ExternalIntelProcessing(DefaultProcessing):
         sample_found = False
         post_data = {'query':'get_info','hash': sha256}
         resp = requests.post(self.bazaar_api_url, data=post_data, headers=self.auth_headers(), timeout=self.TIMEOUT)
-        results = json.loads(resp.text)
+        results = self._json(resp)
 
         if results["query_status"] == "ok":
             sig = "no sig"
@@ -207,14 +233,15 @@ class ExternalIntelProcessing(DefaultProcessing):
                  self.logger.info(SubCrawlColors.GREEN + "[ExternalIntel] Payload Submitted on Bazaar :)" + SubCrawlColors.RESET)
             else:
                 self.logger.error(SubCrawlColors.RED + "[ExternalIntel] Problem Submitting Payload on Bazaar :(\t" + r.content.decode("utf-8").replace("\n","") + SubCrawlColors.RESET)               
-        return signature
+        return {"found": sample_found, "signature": signature}
 
     def check_virustotal(self,sha256):
         result = "NOT FOUND"
         headers = {'x-apikey':self.vt_api}
         resp = requests.get(self.vt_api_url + sha256, headers=headers, timeout=self.TIMEOUT)
-
-        results = json.loads(resp.text)
+        if getattr(resp, "status_code", 200) == 404:
+            return result
+        results = self._json(resp)
 
         if not "error" in results:
             result = "FOUND"

@@ -49,10 +49,12 @@ class ConsoleStorage(DefaultStorage):
                                 "port: " + str(result["port"]) + ")" + SubCrawlColors.RESET)
                     else:
                         for result in results[payload_module]:
+                            # Modules don't all return the same keys; print what is there.
                             print("\t[" + payload_module + "] " +
-                                str(result['matches']) + "( " +
-                                result['url'] + " )" + SubCrawlColors.RESET)
-                            print("\t\t[SHA256] " + result['hash'])
+                                str(result.get('matches', result.get('signature', ''))) + "( " +
+                                str(result.get('url', '')) + " )" + SubCrawlColors.RESET)
+                            if result.get('hash'):
+                                print("\t\t[SHA256] " + result['hash'])
                 print("")
 
         return True

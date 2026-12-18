@@ -1,3 +1,6 @@
 # Keep secrets and local files out of the image.
-.env
+.env*
+!.env.example
+# Editor swap files (an open .env leaves its contents in one).
+*.swp
 certs/

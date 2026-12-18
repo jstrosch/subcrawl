@@ -10,7 +10,7 @@ from urllib.parse import quote, urlparse
 import requests
 
 # Environment variables holding secrets that must never reach logs or errors.
-SECRET_ENV_VARS = ("ABUSECH_AUTH_KEY", "SUBCRAWL_ES_API_KEY")
+SECRET_ENV_VARS = ("ABUSECH_AUTH_KEY", "SUBCRAWL_ES_API_KEY", "VIRUSTOTAL_API_KEY")
 URLHAUS_EXPORT = "https://urlhaus-api.abuse.ch/v2/files/exports/{key}/recent.csv"
 # abuse.ch regenerates the export every 5 minutes and asks not to fetch it more often.
 URLHAUS_CACHE_SECONDS = 300

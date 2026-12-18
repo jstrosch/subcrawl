@@ -1,0 +1,124 @@
+# ExternalIntel lookups, offline: abuse.ch and VirusTotal are faked.
+import json
+import logging
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from processing import external_intel_processing as intel  # noqa: E402
+from storage.console_storage import ConsoleStorage  # noqa: E402
+from utils import helpers  # noqa: E402
+
+LOG = logging.getLogger("test")
+PE = b"MZ" + b"\x00" * 62
+PE_MAGIC = "PE32 executable (GUI) Intel 80386, for MS Windows"
+
+
+class _Resp:
+    def __init__(self, body, status_code=200):
+        self.text = json.dumps(body)
+        self.content = self.text.encode()
+        self.status_code = status_code
+
+
+def _intel(monkeypatch, magic_text=PE_MAGIC, cfg_extra=None):
+    monkeypatch.setattr(intel.magic, "from_buffer", lambda c: magic_text)
+    cfg = {"external_intel": {"submit_urlhaus": False, "submit_bazaar": False},
+           "crawler": {"pe_magics": ["pe32"], "office_magics": ["microsoft excel"]}}
+    cfg["external_intel"].update(cfg_extra or {})
+    return intel.ExternalIntelProcessing(cfg, LOG)
+
+
+def test_one_failing_service_keeps_the_other(monkeypatch, caplog):
+    monkeypatch.setenv("ABUSECH_AUTH_KEY", "k")
+    monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
+
+    def fake_post(url, **kwargs):
+        if url == intel.ExternalIntelProcessing.urlhaus_api_url:
+            raise TimeoutError("urlhaus down")
+        return _Resp({"query_status": "ok", "data": [{"signature": "AgentTesla"}]})
+
+    monkeypatch.setattr(intel.requests, "post", fake_post)
+    with caplog.at_level(logging.WARNING):
+        res = _intel(monkeypatch).process("http://x.test/a.exe", PE)
+    assert res["signature"] == "AgentTesla"
+    assert res["matches"] == ["Bazaar: found (AgentTesla)"]
+    assert "URLhaus lookup failed" in caplog.text
+
+
+def test_http_error_is_a_failed_lookup(monkeypatch):
+    monkeypatch.setenv("ABUSECH_AUTH_KEY", "k")
+    monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
+    monkeypatch.setattr(intel.requests, "post", lambda url, **kw: _Resp({}, status_code=401))
+    assert _intel(monkeypatch).process("http://x.test/a.exe", PE) == {}
+
+
+def test_same_file_is_looked_up_once(monkeypatch):
+    monkeypatch.setenv("ABUSECH_AUTH_KEY", "k")
+    monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
+    posts = []
+
+    def fake_post(url, **kwargs):
+        posts.append(url)
+        return _Resp({"query_status": "no_results"})
+
+    monkeypatch.setattr(intel.requests, "post", fake_post)
+    proc = _intel(monkeypatch)
+    first = proc.process("http://a.test/x.exe", PE)
+    second = proc.process("http://b.test/y.exe", PE)
+    assert len(posts) == 2  # URLhaus + Bazaar, once
+    assert first["matches"] == ["URLhaus: not found", "Bazaar: not found"]
+    assert second["url"] == "http://b.test/y.exe"
+
+
+def test_virustotal_key_from_env_not_config(monkeypatch, caplog):
+    monkeypatch.delenv("ABUSECH_AUTH_KEY", raising=False)
+    monkeypatch.setenv("VIRUSTOTAL_API_KEY", "vt-test-key")
+    seen = []
+
+    def fake_get(url, headers=None, **kwargs):
+        seen.append(headers["x-apikey"])
+        return _Resp({"data": {}})
+
+    monkeypatch.setattr(intel.requests, "get", fake_get)
+    with caplog.at_level(logging.WARNING):
+        proc = _intel(monkeypatch, cfg_extra={"vt_api": "old-config-key"})
+    assert "vt_api in config.yml is ignored" in caplog.text
+    assert proc.process("http://x.test/a.exe", PE)["matches"] == ["VirusTotal: found"]
+    assert seen == ["vt-test-key"]
+    assert helpers.SubCrawlHelpers.redact("key=vt-test-key") == "key=***"
+
+
+def test_office_tags_match_lowercase_magic(monkeypatch):
+    monkeypatch.delenv("ABUSECH_AUTH_KEY", raising=False)
+    monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
+    proc = _intel(monkeypatch)
+    assert proc._tags("composite document file v2 document, microsoft excel") == ["xls"]
+    assert proc._tags("ascii text") is None
+
+
+def test_console_storage_prints_intel_result(capsys):
+    result = {"x.test": [{"modules": {"ExternalIntelProcessing": {
+        "hash": "ab" * 32, "url": "http://x.test/a.exe", "signature": None,
+        "matches": ["URLhaus: not found"]}}}]}
+    ConsoleStorage({}, LOG).store_result(result)
+    out = capsys.readouterr().out
+    assert "URLhaus: not found" in out and "ab" * 32 in out
+
+
+def test_no_cache_while_urlhaus_submission_is_on(monkeypatch):
+    monkeypatch.setenv("ABUSECH_AUTH_KEY", "k")
+    monkeypatch.delenv("VIRUSTOTAL_API_KEY", raising=False)
+    posts = []
+
+    def fake_post(url, **kwargs):
+        posts.append(url)
+        return _Resp({"query_status": "no_results"})
+
+    monkeypatch.setattr(intel.requests, "post", fake_post)
+    proc = _intel(monkeypatch, cfg_extra={"submit_urlhaus": True})
+    proc.process("http://a.test/x.exe", PE)
+    proc.process("http://b.test/x.exe", PE)
+    submits = [u for u in posts if u == intel.ExternalIntelProcessing.urlhaus_api_submit]
+    assert len(submits) == 2  # each URL is offered to URLhaus
