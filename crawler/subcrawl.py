@@ -254,6 +254,7 @@ def main(argv):
                                 {u: reached.get(u, "parent") for u in url_list},
                                 source_label(host_sources.get(domain), default_source)))
 
+    new_payloads = set()  # files MalwareBazaar lacked, for the closing line
     # batch defines amount of domains to scan before calling storage modules
     for batch_urls in chunks(list_of_domains,
                              SubCrawlHelpers.get_config(global_cfg, "crawler",
@@ -274,7 +275,16 @@ def main(argv):
 
         for s_module in storage_modules:
             s_module.store_result(scrape_data)
+        new_payloads.update(e.get("sha256") for entries in scrape_data.values() for e in entries
+                            if bazaar_state(e.get("modules") or {}) == "new")
 
+    if not any(type(m).__name__ == "ExternalIntelProcessing" for m in processing_modules):
+        pass  # no MalwareBazaar lookups this run, so nothing to say about new files
+    elif new_payloads:
+        logger.info(BRIGHT_RED + "[RESULT] %d new file(s) MalwareBazaar doesn't have; review with: "
+                    "python submit.py list" % len(new_payloads) + SubCrawlColors.RESET)
+    else:
+        logger.info("[RESULT] No new files for MalwareBazaar this run")
     elapsed = datetime.datetime.now() - start_time
     logger.info("Execution time (D:H:M:S): %02d:%02d:%02d:%02d" % (elapsed.days, elapsed.seconds // 3600, elapsed.seconds // 60 % 60, elapsed.seconds % 60))
 
@@ -446,7 +456,7 @@ def scrape(start_url, s_data, depth=0):
                     try:  # a log line must never cost the crawl result
                         line = summary_line(start_url, content, module_results)
                         if line:
-                            logger.info(line)
+                            logger.info(result_color(module_results) + line + SubCrawlColors.RESET)
                     except Exception as e:
                         logger.debug("[ENGINE] summary line: " + str(e))
 
@@ -490,6 +500,28 @@ def scrape(start_url, s_data, depth=0):
     return {"crawl_pages": crawl_pages, "scrape_data": json.dumps(scrape_domain)}
 
 
+def bazaar_state(module_results):
+    """new (a payload MalwareBazaar lacks: a candidate), known, unknown (lookup failed or
+    skipped), or page (a match that isn't a payload)."""
+    if not module_results.get("PayloadProcessing"):
+        return "page"
+    matches = (module_results.get("ExternalIntelProcessing") or {}).get("matches") or []
+    if "Bazaar: not found" in matches:
+        return "new"
+    if any(m.startswith("Bazaar: found") for m in matches):
+        return "known"
+    return "unknown"
+
+
+BRIGHT_RED = '\033[1;91m'
+
+
+def result_color(module_results):
+    """Colour of a [RESULT] line: what it means for uploading."""
+    return {"new": BRIGHT_RED, "known": SubCrawlColors.GREEN, "unknown": SubCrawlColors.YELLOW,
+            "page": SubCrawlColors.CYAN}[bazaar_state(module_results)]
+
+
 def summary_line(url, content, module_results):
     """One complete log line per interesting file, so lines from parallel
     workers still read on their own. None if nothing was found."""
@@ -499,7 +531,8 @@ def summary_line(url, content, module_results):
     if not (payload or clam or yara_hits):
         return None
     intel = module_results.get("ExternalIntelProcessing") or {}
-    parts = ["[RESULT] %-10s" % (payload.get("label") or "page"),
+    parts = [("[RESULT] NEW " if bazaar_state(module_results) == "new" else "[RESULT] ") +
+             "%-10s" % (payload.get("label") or "page"),
              SubCrawlHelpers.defang_url(url), SubCrawlHelpers.get_sha256(content)[:12]]
     if clam:
         parts.append("ClamAV: " + str(clam))

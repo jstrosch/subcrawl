@@ -137,6 +137,20 @@ def test_summary_line_is_complete(sc):
                "ClamAVProcessing": {"matches": "Unix.Trojan.Gafgyt-1-0"},
                "ExternalIntelProcessing": {"matches": ["URLhaus: not found", "Bazaar: not found"]}}
     line = sc.summary_line("http://1.2.3.4/bins/bot_mips", b"x", results)
-    assert line.startswith("[RESULT] ELF") and "hxxp://1.2.3[.]4/bins/bot_mips" in line
+    assert line.startswith("[RESULT] NEW ELF") and "hxxp://1.2.3[.]4/bins/bot_mips" in line
     assert "ClamAV: Unix.Trojan.Gafgyt-1-0" in line and "Bazaar: not found" in line
     assert sc.summary_line("http://h.test/", b"x", {}) is None
+
+
+def test_result_lines_are_coloured_by_what_they_mean(sc):
+    def results(*matches, payload=True):
+        r = {"ExternalIntelProcessing": {"matches": list(matches)}}
+        if payload:
+            r["PayloadProcessing"] = {"label": "PE file"}
+        return r
+    new = results("URLhaus: found", "Bazaar: not found")
+    assert sc.bazaar_state(new) == "new" and sc.result_color(new) == sc.BRIGHT_RED
+    assert sc.summary_line("http://h.test/a.exe", b"x", new).startswith("[RESULT] NEW PE file")
+    assert sc.bazaar_state(results("Bazaar: found (Remcos)")) == "known"
+    assert sc.bazaar_state(results("URLhaus: found")) == "unknown"  # Bazaar lookup failed
+    assert sc.bazaar_state(results("Bazaar: not found", payload=False)) == "page"
