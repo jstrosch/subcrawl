@@ -96,6 +96,7 @@ Input URLs come from malware feeds, and some of them point at legitimate sites, 
 * Links found in an open directory are followed only on the same host, and only `host_max_crawl_depth` levels deep.
 * `skip_hosts` lists domains that are never crawled (subdomains included). Add big download sites you see in your feeds.
 * `per_host_delay` spaces out requests to the same host.
+* `--expand` (off by default): on hosts that served a payload, also try common folders (`/bins/`, `/mozi/`, `/x86/`, ...), numbered folders and other ports, from the `expand` section of `config.yml`. Every request counts against `max_guesses` per host (`--max-guesses`). Only payloads and directory listings count as hits; other pages are recorded like any page, and a host that answers every path the same way stops being guessed. `--dry-run` prints the plan and sends nothing.
 * Hosts that resolve to loopback, private or other non-public addresses are skipped. The check is made again on the address actually connected to (for every request and redirect), so a DNS answer that changes between the check and the download (DNS rebinding) can't point the crawler at your own network either. `--allow-private` turns this off for local testing only. As a second layer, run the crawler on a network segment that can't reach your internal networks.
 
 ## Service Mode

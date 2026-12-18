@@ -123,3 +123,13 @@ external_intel:
 candidates:
   folder: samples  # inside the container: /subcrawl/samples (SUBCRAWL_SAMPLES_DIR on the host)
     
+
+# Opt-in with subcrawl.py --expand: on hosts that served a payload, also try these
+# folders and ports. Only payloads and directory listings count as hits; other pages
+# are recorded like any page. Every request counts against max_guesses per host.
+expand:
+  max_guesses: 60
+  folders: [bins, mozi, x86, .x, files, uploads, download, dl, bin, payloads, tmp, data]
+  ports: [8080, 8000, 81, 443]
+  numbered: 10          # also try /1/ to /10/
+  connect_timeout: 3    # seconds, for the quick check before HTTP on another port
