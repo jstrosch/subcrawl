@@ -68,6 +68,18 @@ optional arguments:
   - SqliteStorage
 ```
 
+## Upgrading from the original version
+
+This version changes how SubCrawl runs. To stay on the original behaviour, use the `v1-legacy` tag (`git checkout v1-legacy`). To upgrade, check these:
+
+1. **Nothing scans on startup.** The URLhaus and PhishTank input modules and the queue service no longer start on their own, because they queue whole unfiltered exports. Start one with `docker compose exec web supervisorctl start <name>`, or run the crawler on a URL file (run-once mode).
+2. **No automatic submission.** `submit_urlhaus` and `submit_bazaar` are ignored (with a warning). Add `CandidateStorage` to collect files MalwareBazaar lacks, review them, and upload with `submit.py` (see External Intelligence).
+3. **Keys live in `.env`, not `config.yml`.** Copy `crawler/.env.example` to `crawler/.env` and set `ABUSECH_AUTH_KEY` (abuse.ch now requires it for lookups too), `VIRUSTOTAL_API_KEY`, `SUBCRAWL_ES_API_KEY` and `SUBCRAWL_SAMPLES_DIR` as needed. A `vt_api` in `config.yml` is ignored with a warning.
+4. **SQLite results are on a Docker volume** (`subcrawl-data`, path in `SUBCRAWL_DB`). To keep old results, copy them in from `crawler/`: `docker compose cp utils/subcrawl.db web:/subcrawl/data/subcrawl.db`.
+5. **The crawl behaves differently.** Every seed URL is fetched itself (any file type, not only `.exe`), then its folders are walked. Private and loopback addresses are refused unless `--allow-private` is given. There is a delay between requests to the same host, and size and time limits per download. More file types are detected (ELF, MSI, archives, LNK, scripts). The log prints one `[RESULT]` line per file; module details are at debug level.
+6. **Elasticsearch: client 9.x, API key, TLS.** Older Elastic clusters (7.x) may not work with this client; see the Elastic section.
+7. **Dependencies are current** (falcon, pymisp, requests and others had major upgrades). A very old MISP server may need updating for the new pymisp.
+
 ## Run-Once Mode
 
 This mode is suitable if you want to quickly scan a manageable amount of domains. For this purpose, the URLs to be scanned must be saved in a file, which then serves as input for the crawler. The following is an example of executing in run-once mode, not the _-f_ argument is used with a path to a file.
@@ -129,7 +141,19 @@ SubCrawl comes with several processing modules. The processing modules all follo
 
 #### External Intelligence (Abuse.ch, VirusTotal)
 
-The [ExternalIntel](https://github.com/jstrosch/subcrawl/blob/main/crawler/processing/external_intel_processing.py) processing module is used to check for the presense of a URL on the URLHaus, or a payload (via SHA256 hash) on the malware Bazaar. If the value exists, the module will parse the response and print the family tag associated with it. Optionally, this module can be used to submit samples and URLs to each respective Abuse.ch service. abuse.ch requires an Auth-Key for both lookups and submissions. Get one from [auth.abuse.ch](https://auth.abuse.ch/) and set it in the `ABUSECH_AUTH_KEY` environment variable (see `crawler/.env.example`); one key covers URLhaus and MalwareBazaar. Without it, the abuse.ch checks are skipped. For VirusTotal (PE files only), set `VIRUSTOTAL_API_KEY` in the same file. Each service is checked independently, so one failing doesn't lose the others, and a file seen on several hosts is looked up once per run. Scanning never submits anything. Add the `CandidateStorage` storage module to collect payloads that MalwareBazaar doesn't have yet: each is saved by SHA-256 to the samples folder (`SUBCRAWL_SAMPLES_DIR`, ideally a disk mounted no-execute) and recorded for review. List them with `python submit.py list`, and mark ones not to upload with `python submit.py skip <sha256> --reason "..."`.
+The [ExternalIntel](https://github.com/jstrosch/subcrawl/blob/main/crawler/processing/external_intel_processing.py) processing module is used to check for the presense of a URL on the URLHaus, or a payload (via SHA256 hash) on the malware Bazaar. If the value exists, the module will parse the response and print the family tag associated with it. abuse.ch requires an Auth-Key for both lookups and submissions. Get one from [auth.abuse.ch](https://auth.abuse.ch/) and set it in the `ABUSECH_AUTH_KEY` environment variable (see `crawler/.env.example`); one key covers URLhaus and MalwareBazaar. Without it, the abuse.ch checks are skipped. For VirusTotal (PE files only), set `VIRUSTOTAL_API_KEY` in the same file. Each service is checked independently, so one failing doesn't lose the others, and a file seen on several hosts is looked up once per run. Scanning never submits anything. Add the `CandidateStorage` storage module to collect payloads that MalwareBazaar doesn't have yet: each is saved by SHA-256 to the samples folder (`SUBCRAWL_SAMPLES_DIR`, ideally a disk mounted no-execute) and recorded for review. Review and upload them with `submit.py` (run it in the container, e.g. `docker compose run --rm --no-deps web python submit.py list`):
+
+```
+python submit.py list [--all] [--type exe] [--host 144.31 | --host-of 14]   # one row each, grouped by host
+python submit.py show 14                                                     # everything about one file
+python submit.py skip 14 --reason "goodware"                                 # or: skip --pending --type js --reason "..."
+python submit.py unskip 14
+python submit.py bazaar 14 --dry-run                                         # then without --dry-run
+python submit.py bazaar --pending --type exe [--dry-run]                     # everything waiting, filtered
+python submit.py status                                                      # has MalwareBazaar published it yet?
+```
+
+Uploads send the stored bytes (checked against their SHA-256), credited to your abuse.ch account. Remote-access tools that attackers set up (ScreenConnect, AnyDesk and similar) are held out of `--pending` batches; upload them by number if you mean to. MalwareBazaar holds new uploads before publishing them, so `status` tracks when each one goes public.
 
 ![external intelligence processing module output](images/external_intel.png)
 
