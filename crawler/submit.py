@@ -5,17 +5,25 @@ Scanning never submits. CandidateStorage saves each candidate; this command
 lists them for review, marks the ones not to upload, and uploads the stored
 bytes (exactly what the scan saw) to MalwareBazaar on Josh's say.
 
-  python submit.py list [--all]
-  python submit.py skip <#, sha256 or prefix> --reason "why"
-  python submit.py bazaar <#, sha256 or prefix> [--tag TAG ...] [--dry-run] [--force]
-  python submit.py bazaar --pending [--dry-run]   (everything not skipped)
+  python submit.py list [--all] [--type T ...] [--host H]
+  python submit.py show <n>
+  python submit.py skip <n> --reason "why"
+  python submit.py skip --pending --type js --reason "why"   (a filter is required)
+  python submit.py unskip <n>
+  python submit.py bazaar <n> [--tag TAG ...] [--dry-run] [--force]
+  python submit.py bazaar --pending [--type T ...] [--host H] [--dry-run]
   python submit.py status   (MalwareBazaar holds uploads before publishing them)
+
+<n> is the list number, a full SHA-256, or a unique prefix of 8+ characters.
+--type matches the file's tags (exe, dll, elf, msi, ps1, js, sh, ...).
 """
 import argparse
 import json
 import os
 import re
 import sys
+
+from urllib.parse import urlparse
 
 import requests
 import yaml
@@ -64,32 +72,77 @@ def find(sha256):
     return found[0], None
 
 
-def cmd_list(args):
-    query = Candidate.select().order_by(Candidate.first_seen.desc())
-    if not args.all:
-        query = query.where(Candidate.status == "new")
-    rows = list(query)
+def host_of(cand):
+    urls = json.loads(cand.urls)
+    return (urlparse(urls[0]).hostname or "") if urls else ""
+
+
+def select(args, cfg, statuses):
+    """Candidates in the given statuses, narrowed by --type and --host."""
+    rows = list(Candidate.select().where(Candidate.status.in_(statuses)).order_by(Candidate.id))
+    types = {t.lower() for t in getattr(args, "type", None) or []}
+    if types:
+        rows = [c for c in rows if types & {t.lower() for t in file_tags(cfg, c)}]
+    host = (getattr(args, "host", None) or "").lower()
+    if host:
+        rows = [c for c in rows if any((urlparse(u).hostname or "") == host for u in json.loads(c.urls))]
+    return rows
+
+
+def short_labels(cand):
+    """ClamAV/YARA labels in brief, e.g. 'Gafgyt (ClamAV)'."""
+    out = []
+    for label in json.loads(cand.labels):
+        source, _, name = label.partition(": ")
+        if source == "ClamAV":
+            name = name.split(".")[2].rsplit("-", 2)[0] if name.count(".") >= 2 else name
+        out.append("%s (%s)" % (name, source))
+    return ", ".join(out)
+
+
+def cmd_list(args, cfg):
+    statuses = ["new", "skipped", "submitted", "known"] if args.all else ["new"]
+    rows = select(args, cfg, statuses)
     if not rows:
         print("No candidates." if args.all else "No candidates waiting for review.")
         return 0
-    for cand in rows:
+    last_host = None
+    for cand in sorted(rows, key=lambda c: (host_of(c), c.id)):
+        if host_of(cand) != last_host:
+            last_host = host_of(cand)
+            print(last_host)
         age = age_days(cand)
-        stale = "  (over %d days old: MalwareBazaar wants fresh samples)" % FRESH_DAYS if age >= FRESH_DAYS else ""
-        print("[%d] %s  %s  %dd%s" % (cand.id, cand.sha256, cand.status, age, stale))
-        print("    type:    %s (%d bytes)" % (cand.file_type, cand.size))
-        if cand.tags and json.loads(cand.tags):
-            print("    tags:    " + ", ".join(json.loads(cand.tags)))
-        if cand.status in ("new", "skipped"):
-            print("    Bazaar:  not found (at scan, %s UTC)" % cand.first_seen.strftime("%Y-%m-%d %H:%M"))
-        print("    URLhaus: %s (file hash)" % (cand.urlhaus or "unknown"))
-        for label in json.loads(cand.labels):
-            print("    label:   " + label)
-        for url in json.loads(cand.urls):
-            print("    url:     " + defang(url))
-        if cand.reason:
-            print("    note:    " + cand.reason)
-        if cand.status in ("submitted", "known"):
-            print("    public:  " + public_line(cand))
+        urls = json.loads(cand.urls)
+        more = " (+%d more)" % (len(urls) - 1) if len(urls) > 1 else ""
+        print("  [%d] %-9s %-16s %-24s %3dd%s  %s%s" % (
+            cand.id, cand.status, " ".join(file_tags(cfg, cand)) or "-", short_labels(cand) or "-",
+            age, "!" if age >= FRESH_DAYS else "", defang(urls[0]) if urls else "", more))
+    print("\n%d candidate(s). Details: submit.py show <n>. Over %d days old: marked !"
+          % (len(rows), FRESH_DAYS))
+    return 0
+
+
+def cmd_show(args, cfg):
+    cand, error = find(args.sha256)
+    if error:
+        print(error, file=sys.stderr)
+        return 1
+    age = age_days(cand)
+    stale = "  (over %d days old: MalwareBazaar wants fresh samples)" % FRESH_DAYS if age >= FRESH_DAYS else ""
+    print("[%d] %s  %s  %dd%s" % (cand.id, cand.sha256, cand.status, age, stale))
+    print("    type:    %s (%d bytes)" % (cand.file_type, cand.size))
+    print("    tags:    " + (", ".join(file_tags(cfg, cand)) or "-"))
+    if cand.status in ("new", "skipped"):
+        print("    Bazaar:  not found (at scan, %s UTC)" % cand.first_seen.strftime("%Y-%m-%d %H:%M"))
+    print("    URLhaus: %s (file hash)" % (cand.urlhaus or "unknown"))
+    for label in json.loads(cand.labels):
+        print("    label:   " + label)
+    for url in json.loads(cand.urls):
+        print("    url:     " + defang(url))
+    if cand.reason:
+        print("    note:    " + cand.reason)
+    if cand.status in ("submitted", "known"):
+        print("    public:  " + public_line(cand))
     return 0
 
 
@@ -131,18 +184,46 @@ def cmd_status(args):
     return 1 if failed else 0
 
 
-def cmd_skip(args):
+def cmd_skip(args, cfg):
+    if args.pending:
+        if not (args.type or args.host):
+            print("skip --pending needs --type or --host, so the whole queue isn't skipped by accident",
+                  file=sys.stderr)
+            return 1
+        rows = select(args, cfg, ["new"])
+    else:
+        if args.type or args.host:
+            print("--type and --host go with --pending", file=sys.stderr)
+            return 1
+        cand, error = find(args.sha256)
+        if error:
+            print(error, file=sys.stderr)
+            return 1
+        if cand.status == "submitted":
+            print(cand.sha256 + " was already submitted", file=sys.stderr)
+            return 1
+        rows = [cand]
+    for cand in rows:
+        cand.status, cand.reason = "skipped", args.reason
+        cand.save()
+        print("Skipped [%d] %s: %s" % (cand.id, cand.sha256, args.reason))
+    if args.pending:
+        print("%d skipped." % len(rows))
+    return 0
+
+
+def cmd_unskip(args, cfg):
     cand, error = find(args.sha256)
     if error:
         print(error, file=sys.stderr)
         return 1
-    if cand.status == "submitted":
-        print(cand.sha256 + " was already submitted", file=sys.stderr)
+    if cand.status != "skipped":
+        print("[%d] is %s, not skipped" % (cand.id, cand.status), file=sys.stderr)
         return 1
-    cand.status = "skipped"
-    cand.reason = args.reason
+    cand.status, cand.reason = "new", "unskipped " + utcnow().strftime("%Y-%m-%d") + \
+        " (was skipped: " + (cand.reason or "") + ")"
     cand.save()
-    print("Skipped " + cand.sha256 + ": " + args.reason)
+    print("[%d] is back in the queue" % cand.id)
     return 0
 
 
@@ -155,7 +236,8 @@ def _post(url, key, **kwargs):
 
 # Tags that hold a file out of --pending batches for a decision: legitimate
 # tools abused by attackers, which MalwareBazaar's policy makes a judgement call.
-HELD_TAGS = {"ScreenConnect": "legitimate remote-access tool set up by an attacker"}
+HELD_TAGS = {name: "legitimate remote-access tool set up by an attacker"
+             for name in ("ScreenConnect", "GoToResolve", "AnyDesk", "Atera", "SimpleHelp", "NetSupport")}
 
 
 def file_tags(cfg, cand):
@@ -179,6 +261,9 @@ def cmd_bazaar(args, cfg):
         print("ABUSECH_AUTH_KEY is not set", file=sys.stderr)
         return 1
 
+    if not args.pending and (args.type or args.host):
+        print("--type and --host go with --pending", file=sys.stderr)
+        return 1
     if not args.pending:
         cand, error = find(args.sha256)
         if error:
@@ -191,14 +276,14 @@ def cmd_bazaar(args, cfg):
             return 1
 
     # Batch: every candidate still waiting for review. Skipping is the review.
-    pending = list(Candidate.select().where(Candidate.status == "new").order_by(Candidate.first_seen))
+    pending = select(args, cfg, ["new"])
     if not pending:
         print("No candidates waiting.")
         return 0
     outcomes = {}
     for cand in pending:
         print("\n== [%d] %s" % (cand.id, cand.sha256))
-        held = [t for t in json.loads(cand.tags or "[]") if t in HELD_TAGS]
+        held = [t for t in file_tags(cfg, cand) if t in HELD_TAGS]
         if held:
             outcome = "held"
             print("Held: %s (%s). Upload it by number if you mean to." % (held[0], HELD_TAGS[held[0]]))
@@ -290,11 +375,25 @@ def upload_one(cand, args, cfg, key):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Review SubCrawl upload candidates.")
     sub = parser.add_subparsers(dest="command", required=True)
-    p_list = sub.add_parser("list", help="candidates waiting for review")
+    target_help = "list number, SHA-256, or a unique prefix of 8+ characters"
+
+    def filters(p):
+        p.add_argument("--type", action="append", default=[], help="file type tag, e.g. exe, elf, ps1 (repeatable)")
+        p.add_argument("--host", help="only files seen on this host")
+
+    p_list = sub.add_parser("list", help="candidates waiting for review, one row each")
     p_list.add_argument("--all", action="store_true", help="include skipped, submitted and known")
-    p_skip = sub.add_parser("skip", help="mark a candidate as not to upload")
-    p_skip.add_argument("sha256", help="list number (#), SHA-256, or a unique prefix of 8+ characters")
+    filters(p_list)
+    p_show = sub.add_parser("show", help="everything about one candidate")
+    p_show.add_argument("sha256", help=target_help)
+    p_skip = sub.add_parser("skip", help="mark candidates as not to upload (keeps the reason)")
+    skip_target = p_skip.add_mutually_exclusive_group(required=True)
+    skip_target.add_argument("sha256", nargs="?", help=target_help)
+    skip_target.add_argument("--pending", action="store_true", help="every waiting candidate matching the filters")
     p_skip.add_argument("--reason", required=True, help="why, e.g. goodware or adware")
+    filters(p_skip)
+    p_unskip = sub.add_parser("unskip", help="put a skipped candidate back in the queue")
+    p_unskip.add_argument("sha256", help=target_help)
     p_bazaar = sub.add_parser("bazaar", help="upload a reviewed candidate to MalwareBazaar")
     target = p_bazaar.add_mutually_exclusive_group(required=True)
     target.add_argument("sha256", nargs="?", help="list number (#), SHA-256, or a unique prefix of 8+ characters")
@@ -302,19 +401,23 @@ def main(argv=None):
                         help="every candidate still waiting (not skipped); try --dry-run first")
     p_bazaar.add_argument("--tag", action="append", default=[],
                           help="extra tag you confirmed (repeatable; with --pending it goes on every file)")
+    filters(p_bazaar)
     p_bazaar.add_argument("--dry-run", action="store_true", help="show what would be sent; send nothing")
     p_bazaar.add_argument("--force", action="store_true", help="send even if over %d days old" % FRESH_DAYS)
     sub.add_parser("status", help="recheck whether submitted files are public on MalwareBazaar yet")
     args = parser.parse_args(argv)
 
     ensure_tables()
+    cfg = load_config()
     if args.command == "bazaar":
         try:
-            return cmd_bazaar(args, load_config())
+            return cmd_bazaar(args, cfg)
         except Exception as e:
             print("Upload stopped: " + str(e), file=sys.stderr)
             return 1
-    return {"list": cmd_list, "skip": cmd_skip, "status": cmd_status}[args.command](args)
+    if args.command == "status":
+        return cmd_status(args)
+    return {"list": cmd_list, "show": cmd_show, "skip": cmd_skip, "unskip": cmd_unskip}[args.command](args, cfg)
 
 
 if __name__ == "__main__":

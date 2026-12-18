@@ -80,13 +80,16 @@ def test_content_not_matching_its_hash_is_refused(tmp_path):
 def test_list_and_skip(tmp_path):
     _store(tmp_path, [_entry("http://h.test/a.exe")])
     listed = _run(tmp_path, "import submit; submit.main(['list'])")
-    assert SHA in listed and "hxxp://h[.]test/a.exe" in listed and "ClamAV: Win.Tool.Test" in listed
+    assert "[1] new" in listed and "hxxp://h[.]test/a.exe" in listed and "Test (ClamAV)" in listed
+    shown = _run(tmp_path, "import submit; submit.main(['show', '1'])")
+    assert SHA in shown and "ClamAV: Win.Tool.Test" in shown
 
     out = _run(tmp_path, f"import submit; submit.main(['skip', {SHA[:10]!r}, '--reason', 'goodware'])")
-    assert "Skipped " + SHA in out
+    assert "Skipped [1] " + SHA in out
     assert _rows(tmp_path)[0][5:] == ("skipped", "goodware")
     assert "No candidates waiting" in _run(tmp_path, "import submit; submit.main(['list'])")
-    assert "goodware" in _run(tmp_path, "import submit; submit.main(['list', '--all'])")
+    assert "skipped" in _run(tmp_path, "import submit; submit.main(['list', '--all'])")
+    assert "goodware" in _run(tmp_path, "import submit; submit.main(['show', '1'])")
 
 
 def test_skip_needs_a_unique_prefix(tmp_path):

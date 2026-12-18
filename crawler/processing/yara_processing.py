@@ -26,7 +26,7 @@ class YARAProcessing(DefaultProcessing):
 
         matches = self.rules.match(data=http_resp)
         if len(matches) > 0:
-            self.logger.info(SubCrawlColors.CYAN + "[YARA] Matches - " +
+            self.logger.debug(SubCrawlColors.CYAN + "[YARA] Matches - " +
                              ' '.join(map(str, matches)) +
                              " (" + url + " )" + SubCrawlColors.RESET)
             yara_matches["url"] = url

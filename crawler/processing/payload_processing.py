@@ -71,6 +71,24 @@ def script_kind(url, content, content_magic):
     return (kind, found) if found else (None, [])
 
 
+# Legitimate remote-access tools that attackers set up to call their own
+# server; tagged so batch uploads hold them for a decision.
+RMM_TOOLS = [("screenconnect", "ScreenConnect"), ("gotoresolve", "GoToResolve"),
+             ("goto resolve", "GoToResolve"), ("anydesk", "AnyDesk"), ("atera", "Atera"),
+             ("simplehelp", "SimpleHelp"), ("netsupport", "NetSupport")]
+
+
+def rmm_tags(url, content):
+    """Whole-word matches only: "lateral" is not Atera."""
+    url, content = url.lower(), content.lower()
+    tags = []
+    for needle, tag in RMM_TOOLS:
+        pattern = r"(?<![a-z])" + re.escape(needle) + r"(?![a-z])"
+        if tag not in tags and (re.search(pattern, url) or re.search(pattern.encode(), content)):
+            tags.append(tag)
+    return tags
+
+
 def payload_tags(cfg, url, content, content_magic):
     """abuse.ch tags for a payload, or None if it isn't one. Same rules as detection."""
     kind = magic_kind(cfg, content_magic)[0]
@@ -83,7 +101,8 @@ def payload_tags(cfg, url, content, content_magic):
             tags.append("x64")
         if "mono/.net" in content_magic:
             tags.extend([".NET", "MSIL"])
-        return tags
+        # By URL only: stealers often contain these names as strings.
+        return tags + rmm_tags(url, b"")
     if kind == "office":
         for text, tag in [("microsoft word", "doc"), ("microsoft office word", "doc"),
                           ("microsoft excel", "xls"), ("rich text format", "rtf"),
@@ -94,10 +113,7 @@ def payload_tags(cfg, url, content, content_magic):
     if kind == "elf":
         return ["elf"] + [tag for text, tag in ELF_ARCH if text in content_magic][:1]
     if kind == "msi":
-        # A legitimate remote-access installer set up to call the attacker's server;
-        # tagged so batch uploads hold it for a decision.
-        held = b"screenconnect" in content.lower() or "screenconnect" in url.lower()
-        return ["msi"] + (["ScreenConnect"] if held else [])
+        return ["msi"] + rmm_tags(url, content)
     if kind == "archive":
         return [tag for text, tag in ARCHIVE_TAGS if text in content_magic][:1]
     return {"java": ["jar"], "lnk": ["lnk"], "php": ["php"]}.get(kind, [])
@@ -148,9 +164,9 @@ class PayloadProcessing(DefaultProcessing):
         if label is None:
             return payload
 
-        self.logger.info(SubCrawlColors.CYAN + "[PAYLOAD] " + label + " found at " +
+        self.logger.debug(SubCrawlColors.CYAN + "[PAYLOAD] " + label + " found at " +
                          SubCrawlHelpers.defang_url(url) + " (" + shasum + ")" + SubCrawlColors.RESET)
-        payload = {"hash": shasum, "url": url, "matches": matches}
+        payload = {"hash": shasum, "url": url, "matches": matches, "label": label}
 
         if SubCrawlHelpers.get_config(self.cfg, "crawler", "save_payload_content"):
             try:

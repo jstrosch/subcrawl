@@ -117,3 +117,23 @@ def test_external_intel_looks_up_elf_and_returns_tags(monkeypatch, proc):
     result = intel.ExternalIntelProcessing(proc.cfg, logging.getLogger("t")).process("http://h.test/x86", ELF)
     assert result["tags"] == ["elf", "x86-64"]
     assert "Bazaar: not found" in result["matches"]
+
+
+@pytest.mark.parametrize("url,content,tags", [
+    ("http://h.test/Bin/ScreenConnect.ClientSetup.msi", b"", ["ScreenConnect"]),
+    ("http://h.test/a.msi", b"... AnyDesk Software GmbH ...", ["AnyDesk"]),
+    ("http://h.test/a.msi", b"lateral movement", []),          # not Atera
+    ("http://h.test/a.msi", b"Atera Networks", ["Atera"]),
+])
+def test_rmm_tags(url, content, tags):
+    assert payload_processing.rmm_tags(url, content) == tags
+
+
+def test_summary_line_is_complete(sc):
+    results = {"PayloadProcessing": {"label": "ELF"},
+               "ClamAVProcessing": {"matches": "Unix.Trojan.Gafgyt-1-0"},
+               "ExternalIntelProcessing": {"matches": ["URLhaus: not found", "Bazaar: not found"]}}
+    line = sc.summary_line("http://1.2.3.4/bins/bot_mips", b"x", results)
+    assert line.startswith("[RESULT] ELF") and "hxxp://1.2.3[.]4/bins/bot_mips" in line
+    assert "ClamAV: Unix.Trojan.Gafgyt-1-0" in line and "Bazaar: not found" in line
+    assert sc.summary_line("http://h.test/", b"x", {}) is None

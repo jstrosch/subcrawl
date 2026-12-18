@@ -138,7 +138,7 @@ class ExternalIntelProcessing(DefaultProcessing):
             else:
                 status += "No Signature"
             
-        self.logger.info(SubCrawlColors.CYAN + "[ExternalIntel] File status on URLHaus:\t" + status + "\t\t(" + sha256 + ")" + SubCrawlColors.RESET)
+        self.logger.debug(SubCrawlColors.CYAN + "[ExternalIntel] File status on URLHaus:\t" + status + "\t\t(" + sha256 + ")" + SubCrawlColors.RESET)
         
         return {"found": sample_found, "signature": signature}
 
@@ -161,7 +161,7 @@ class ExternalIntelProcessing(DefaultProcessing):
                     sig = "No Signature"
             status = "FOUND - " + sig
         
-        self.logger.info(SubCrawlColors.CYAN + "[ExternalIntel] File status on Bazaar:\t" + status + "\t\t(" + sha256 + ")" + SubCrawlColors.RESET)
+        self.logger.debug(SubCrawlColors.CYAN + "[ExternalIntel] File status on Bazaar:\t" + status + "\t\t(" + sha256 + ")" + SubCrawlColors.RESET)
 
         return {"found": sample_found, "signature": signature}
 

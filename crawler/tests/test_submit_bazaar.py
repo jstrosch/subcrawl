@@ -198,3 +198,55 @@ def test_saved_tags_are_sent_and_screenconnect_is_held(env, capsys):
     assert submit.main(["bazaar", SHA]) == 0  # by number or hash it still goes
     meta = json.loads([c for c in env["calls"] if c["kind"] == "upload"][-1]["data"]["json_data"])
     assert meta["tags"] == ["msi", "ScreenConnect"]
+
+
+def _third(env, tags, url="http://g.test/c"):
+    data = b"MZ third " + url.encode()
+    sha = hashlib.sha256(data).hexdigest()
+    (env["folder"] / sha).write_bytes(data)
+    return Candidate.create(sha256=sha, file_type="ascii text", size=len(data),
+                            urls=json.dumps([url]), tags=json.dumps(tags))
+
+
+def _sent(env):
+    return [c["files"]["file"][0] for c in env["calls"] if c["kind"] == "upload"]
+
+
+def test_pending_by_type_leaves_the_rest_queued(env):
+    ps1 = _third(env, ["ps1"])
+    exe = _third(env, ["exe"], url="http://g.test/d.exe")
+    assert submit.main(["bazaar", "--pending", "--type", "exe"]) == 0
+    # The first candidate is .NET, tagged exe from its file type, so it goes too.
+    assert sorted(_sent(env)) == sorted([SHA, exe.sha256])
+    assert Candidate.get_by_id(ps1.id).status == "new"
+
+
+def test_skip_by_type_and_host_keeps_the_reason_and_unskip(env, capsys):
+    js1 = _third(env, ["js"])
+    js2 = _third(env, ["js"], url="http://other.test/x.js")
+    assert submit.main(["skip", "--pending", "--type", "js", "--host", "g.test", "--reason", "library"]) == 0
+    assert Candidate.get_by_id(js1.id).status == "skipped"
+    assert Candidate.get_by_id(js1.id).reason == "library"
+    assert Candidate.get_by_id(js2.id).status == "new"
+
+    assert submit.main(["unskip", str(js1.id)]) == 0
+    back = Candidate.get_by_id(js1.id)
+    assert back.status == "new" and "was skipped: library" in back.reason
+
+
+def test_skip_pending_needs_a_filter(env):
+    assert submit.main(["skip", "--pending", "--reason", "x"]) == 1
+    assert _cand().status == "new"
+
+
+def test_list_filters_and_groups_by_host(env, capsys):
+    _third(env, ["elf", "mips"], url="http://b.test/bins/bot_mips")
+    assert submit.main(["list", "--type", "elf"]) == 0
+    out = capsys.readouterr().out
+    assert "b.test\n" in out and "elf mips" in out and "h.test" not in out
+
+
+def test_rmm_tools_are_held(env, capsys):
+    _third(env, ["msi", "AnyDesk"])
+    assert submit.main(["bazaar", "--pending"]) == 0
+    assert "Held: AnyDesk" in capsys.readouterr().out

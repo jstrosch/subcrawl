@@ -413,6 +413,12 @@ def scrape(start_url, s_data, depth=0):
                         mod_res = p_module.process(start_url, content)
                         if mod_res:
                             module_results[type(p_module).__name__] = mod_res
+                    try:  # a log line must never cost the crawl result
+                        line = summary_line(start_url, content, module_results)
+                        if line:
+                            logger.info(line)
+                    except Exception as e:
+                        logger.debug("[ENGINE] summary line: " + str(e))
 
                 title = bs.select_one('title')
                 if title:
@@ -449,6 +455,25 @@ def scrape(start_url, s_data, depth=0):
         logger.debug("[ENGINE] " + str(e))
 
     return {"crawl_pages": crawl_pages, "scrape_data": json.dumps(scrape_domain)}
+
+
+def summary_line(url, content, module_results):
+    """One complete log line per interesting file, so lines from parallel
+    workers still read on their own. None if nothing was found."""
+    payload = module_results.get("PayloadProcessing") or {}
+    clam = (module_results.get("ClamAVProcessing") or {}).get("matches")
+    yara_hits = (module_results.get("YARAProcessing") or {}).get("matches") or []
+    if not (payload or clam or yara_hits):
+        return None
+    intel = module_results.get("ExternalIntelProcessing") or {}
+    parts = ["[RESULT] %-10s" % (payload.get("label") or "page"),
+             SubCrawlHelpers.defang_url(url), SubCrawlHelpers.get_sha256(content)[:12]]
+    if clam:
+        parts.append("ClamAV: " + str(clam))
+    if yara_hits:
+        parts.append("YARA: " + ", ".join(map(str, yara_hits)))
+    parts.extend(intel.get("matches") or [])
+    return "  ".join(parts)
 
 
 def has_resource(url):

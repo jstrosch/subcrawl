@@ -64,10 +64,11 @@ class CandidateStorage(DefaultStorage):
         self._save_file(sha256, content)
         modules = entry["modules"]
         intel = modules.get("ExternalIntelProcessing") or {}
-        Candidate.create(sha256=sha256, file_type=entry.get("content_type"), size=len(content),
+        cand = Candidate.create(sha256=sha256, file_type=entry.get("content_type"), size=len(content),
                          urls=json.dumps([url]), labels=json.dumps(self._labels(modules)),
                          urlhaus=self._urlhaus(intel), tags=json.dumps(intel.get("tags") or []))
-        self.logger.info("[CANDIDATE] Saved " + sha256 + " from " + SubCrawlHelpers.defang_url(url))
+        self.logger.info("[CANDIDATE] [%d] %s  %s  %s" % (cand.id, ", ".join(json.loads(cand.tags)),
+                                                         sha256[:12], SubCrawlHelpers.defang_url(url)))
         return 1
 
     def _save_file(self, sha256, content):

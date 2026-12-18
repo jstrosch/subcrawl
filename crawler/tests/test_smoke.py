@@ -78,7 +78,7 @@ def test_crawl_finds_open_directory_payload_and_yara_hit(fake_site, tmp_path):
     assert "Loaded processing module: PayloadProcessing" in output
     assert "Loaded processing module: YARAProcessing" in output
     # The open directory was followed to the file it lists.
-    assert "[PAYLOAD] PE file found" in output, output
+    assert "[RESULT] PE file" in output, output
     assert "/files/sample.exe" in output, output
     # The page behind the second link matched a YARA rule.
     assert "default_page_apache" in output, output
