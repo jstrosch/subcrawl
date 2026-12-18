@@ -6,8 +6,9 @@ lists them for review, marks the ones not to upload, and uploads the stored
 bytes (exactly what the scan saw) to MalwareBazaar on Josh's say.
 
   python submit.py list [--all]
-  python submit.py skip <sha256 or prefix> --reason "why"
-  python submit.py bazaar <sha256 or prefix> [--tag TAG ...] [--dry-run] [--force]
+  python submit.py skip <#, sha256 or prefix> --reason "why"
+  python submit.py bazaar <#, sha256 or prefix> [--tag TAG ...] [--dry-run] [--force]
+  python submit.py bazaar --pending [--dry-run]   (everything not skipped)
 """
 import argparse
 import json
@@ -48,10 +49,13 @@ def age_days(cand):
 
 
 def find(sha256):
-    """One candidate by full SHA-256 or a unique prefix of at least 8 characters."""
-    sha256 = sha256.lower().strip()
+    """One candidate by its list number (#), full SHA-256, or a unique prefix of 8+ characters."""
+    sha256 = sha256.lower().strip().lstrip("#")
+    if sha256.isdigit() and len(sha256) < 8:  # a list number, e.g. 3 or #3
+        cand = Candidate.get_or_none(Candidate.id == int(sha256))
+        return (cand, None) if cand else (None, "no candidate #" + sha256)
     if len(sha256) < 8:
-        return None, "give at least 8 characters of the SHA-256"
+        return None, "give a list number (e.g. 3) or at least 8 characters of the SHA-256"
     found = list(Candidate.select().where(Candidate.sha256.startswith(sha256)).limit(2))
     if not found:
         return None, "no candidate matches " + sha256
@@ -71,7 +75,7 @@ def cmd_list(args):
     for cand in rows:
         age = age_days(cand)
         stale = "  (over %d days old: MalwareBazaar wants fresh samples)" % FRESH_DAYS if age >= FRESH_DAYS else ""
-        print("%s  %s  %dd%s" % (cand.sha256, cand.status, age, stale))
+        print("[%d] %s  %s  %dd%s" % (cand.id, cand.sha256, cand.status, age, stale))
         print("    type:    %s (%d bytes)" % (cand.file_type, cand.size))
         if cand.status in ("new", "skipped"):
             print("    Bazaar:  not found (at scan, %s UTC)" % cand.first_seen.strftime("%Y-%m-%d %H:%M"))
@@ -112,20 +116,11 @@ def file_tags(cfg, file_type):
     return ExternalIntelProcessing._tags(types.SimpleNamespace(cfg=cfg), (file_type or "").lower()) or []
 
 
+class Refused(Exception):
+    """A candidate that must not be sent; nothing was sent."""
+
+
 def cmd_bazaar(args, cfg):
-    cand, error = find(args.sha256)
-    if error:
-        print(error, file=sys.stderr)
-        return 1
-    if cand.status != "new":
-        print("%s is %s%s; nothing sent" % (cand.sha256, cand.status, ": " + cand.reason if cand.reason else ""),
-              file=sys.stderr)
-        return 1
-    age = age_days(cand)
-    if age >= FRESH_DAYS and not args.force:
-        print("%s is %d days old; MalwareBazaar wants samples under %d days. Use --force to send anyway."
-              % (cand.sha256, age, FRESH_DAYS), file=sys.stderr)
-        return 1
     bad = [t for t in args.tag if not TAG_RE.match(t)]
     if bad:
         print("tags may only use letters, digits, '.', '-' and spaces: " + ", ".join(bad), file=sys.stderr)
@@ -135,24 +130,65 @@ def cmd_bazaar(args, cfg):
         print("ABUSECH_AUTH_KEY is not set", file=sys.stderr)
         return 1
 
+    if not args.pending:
+        cand, error = find(args.sha256)
+        if error:
+            print(error, file=sys.stderr)
+            return 1
+        try:
+            return 0 if upload_one(cand, args, cfg, key) in ("inserted", "dry run") else 1
+        except Refused as e:
+            print(str(e), file=sys.stderr)
+            return 1
+
+    # Batch: every candidate still waiting for review. Skipping is the review.
+    pending = list(Candidate.select().where(Candidate.status == "new").order_by(Candidate.first_seen))
+    if not pending:
+        print("No candidates waiting.")
+        return 0
+    outcomes = {}
+    for cand in pending:
+        print("\n== " + cand.sha256)
+        try:
+            outcome = upload_one(cand, args, cfg, key)
+        except Refused as e:
+            outcome = "refused"
+            print(str(e))
+        except Exception as e:  # one file's failure doesn't stop the rest
+            outcome = "error"
+            print("Error: " + str(e))
+        outcomes[outcome] = outcomes.get(outcome, 0) + 1
+    print("\n%s %d candidate(s): %s" % ("Dry run of" if args.dry_run else "Sent", len(pending),
+                                     ", ".join("%d %s" % (n, k) for k, n in sorted(outcomes.items()))))
+    return 0 if set(outcomes) <= {"inserted", "dry run"} else 1
+
+
+def upload_one(cand, args, cfg, key):
+    """Check, build and (unless dry run) upload one candidate; returns the outcome."""
+    if cand.status != "new":
+        raise Refused("%s is %s%s; nothing sent" % (cand.sha256, cand.status,
+                                                   ": " + cand.reason if cand.reason else ""))
+    age = age_days(cand)
+    if age >= FRESH_DAYS and not args.force:
+        raise Refused("%s is %d days old; MalwareBazaar wants samples under %d days. Use --force to send anyway."
+                      % (cand.sha256, age, FRESH_DAYS))
+
     folder = os.path.abspath((cfg.get("candidates") or {}).get("folder") or "samples")
     path = os.path.join(folder, cand.sha256)
     try:
         with open(path, "rb") as f:
             content = f.read()
     except OSError as e:
-        print("can't read the stored file: " + str(e), file=sys.stderr)
-        return 1
+        raise Refused("can't read the stored file: " + str(e))
     if SubCrawlHelpers.get_sha256(content) != cand.sha256:
-        print(path + " no longer matches its SHA-256; nothing sent", file=sys.stderr)
-        return 1
+        raise Refused(path + " no longer matches its SHA-256; nothing sent")
 
     # Someone may have uploaded it since the scan.
     if _post(BAZAAR_API, key, data={"query": "get_info", "hash": cand.sha256}).get("query_status") == "ok":
         cand.status, cand.reason = "known", "on MalwareBazaar before upload"
         cand.save()
         print(cand.sha256 + " is already on MalwareBazaar; marked known")
-        return 1
+        return "known"
 
     urls = json.loads(cand.urls)
     references = []
@@ -178,7 +214,7 @@ def cmd_bazaar(args, cfg):
     print("Send:  " + json.dumps(meta, indent=2))
     if args.dry_run:
         print("Dry run: nothing sent.")
-        return 0
+        return "dry run"
 
     answer = _post(BAZAAR_API, key, data={"json_data": json.dumps(meta)},
                    files={"file": (cand.sha256, content)})
@@ -186,12 +222,13 @@ def cmd_bazaar(args, cfg):
     print("MalwareBazaar: " + status)
     if status == "inserted":
         cand.status, cand.reason = "submitted", "inserted " + utcnow().strftime("%Y-%m-%d %H:%M UTC")
-    elif status == "file_already_known":
+        cand.save()
+        return "inserted"
+    if status == "file_already_known":
         cand.status, cand.reason = "known", "file_already_known at upload"
-    else:
-        return 1
-    cand.save()
-    return 0 if status == "inserted" else 1
+        cand.save()
+        return "known"
+    return "rejected: " + status
 
 
 def main(argv=None):
@@ -200,11 +237,15 @@ def main(argv=None):
     p_list = sub.add_parser("list", help="candidates waiting for review")
     p_list.add_argument("--all", action="store_true", help="include skipped, submitted and known")
     p_skip = sub.add_parser("skip", help="mark a candidate as not to upload")
-    p_skip.add_argument("sha256", help="SHA-256, or a unique prefix of 8+ characters")
+    p_skip.add_argument("sha256", help="list number (#), SHA-256, or a unique prefix of 8+ characters")
     p_skip.add_argument("--reason", required=True, help="why, e.g. goodware or adware")
     p_bazaar = sub.add_parser("bazaar", help="upload a reviewed candidate to MalwareBazaar")
-    p_bazaar.add_argument("sha256", help="SHA-256, or a unique prefix of 8+ characters")
-    p_bazaar.add_argument("--tag", action="append", default=[], help="extra tag you confirmed (repeatable)")
+    target = p_bazaar.add_mutually_exclusive_group(required=True)
+    target.add_argument("sha256", nargs="?", help="list number (#), SHA-256, or a unique prefix of 8+ characters")
+    target.add_argument("--pending", action="store_true",
+                        help="every candidate still waiting (not skipped); try --dry-run first")
+    p_bazaar.add_argument("--tag", action="append", default=[],
+                          help="extra tag you confirmed (repeatable; with --pending it goes on every file)")
     p_bazaar.add_argument("--dry-run", action="store_true", help="show what would be sent; send nothing")
     p_bazaar.add_argument("--force", action="store_true", help="send even if over %d days old" % FRESH_DAYS)
     args = parser.parse_args(argv)

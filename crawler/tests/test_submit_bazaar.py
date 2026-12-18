@@ -107,3 +107,48 @@ def test_rejected_upload_stays_new(env, capsys):
     assert submit.main(["bazaar", SHA]) == 1
     assert "user_blacklisted" in capsys.readouterr().out
     assert _cand().status == "new"
+
+
+OTHER = b"MZ\x90\x00 a second payload"
+OTHER_SHA = hashlib.sha256(OTHER).hexdigest()
+
+
+def _second(env, status="new"):
+    (env["folder"] / OTHER_SHA).write_bytes(OTHER)
+    Candidate.create(sha256=OTHER_SHA, file_type=DOTNET, size=len(OTHER),
+                     urls=json.dumps(["http://g.test/b.exe"]), status=status)
+
+
+def test_pending_sends_every_waiting_candidate(env, capsys):
+    _second(env)
+    assert submit.main(["bazaar", "--pending"]) == 0
+    sent = [c["files"]["file"][0] for c in env["calls"] if c["kind"] == "upload"]
+    assert sorted(sent) == sorted([SHA, OTHER_SHA])
+    assert "2 inserted" in capsys.readouterr().out
+    assert {c.status for c in Candidate.select()} == {"submitted"}
+
+
+def test_pending_leaves_out_skipped(env):
+    _second(env, status="skipped")
+    assert submit.main(["bazaar", "--pending"]) == 0
+    assert [c["files"]["file"][0] for c in env["calls"] if c["kind"] == "upload"] == [SHA]
+
+
+def test_pending_dry_run_sends_nothing(env, capsys):
+    _second(env)
+    assert submit.main(["bazaar", "--pending", "--dry-run"]) == 0
+    assert "upload" not in [c["kind"] for c in env["calls"]]
+    assert "Dry run of 2 candidate(s): 2 dry run" in capsys.readouterr().out
+
+
+def test_pending_carries_on_after_a_failure(env, capsys):
+    _second(env)
+    (env["folder"] / SHA).write_bytes(FILE + b"x")  # first one tampered
+    assert submit.main(["bazaar", "--pending"]) == 1
+    assert [c["files"]["file"][0] for c in env["calls"] if c["kind"] == "upload"] == [OTHER_SHA]
+    assert "1 inserted, 1 refused" in capsys.readouterr().out
+
+
+def test_hash_and_pending_are_exclusive(env):
+    with pytest.raises(SystemExit):
+        submit.main(["bazaar", SHA, "--pending"])

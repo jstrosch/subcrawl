@@ -95,3 +95,7 @@ def test_skip_needs_a_unique_prefix(tmp_path):
     short = subprocess.run([sys.executable, "submit.py", "skip", SHA[:4], "--reason", "x"],
                            cwd=CRAWLER_DIR, env=env, capture_output=True, text=True)
     assert short.returncode == 1 and "at least 8" in short.stderr
+    by_number = subprocess.run([sys.executable, "submit.py", "skip", "#1", "--reason", "x"],
+                               cwd=CRAWLER_DIR, env=env, capture_output=True, text=True)
+    assert by_number.returncode == 0 and SHA in by_number.stdout
+    assert "[1] " in _run(tmp_path, "import submit; submit.main(['list', '--all'])")
