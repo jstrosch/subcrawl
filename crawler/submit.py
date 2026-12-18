@@ -11,11 +11,13 @@ bytes (exactly what the scan saw) to MalwareBazaar on Josh's say.
   python submit.py skip --pending --type js --reason "why"   (a filter is required)
   python submit.py unskip <n>
   python submit.py bazaar <n> [--tag TAG ...] [--dry-run] [--force]
-  python submit.py bazaar --pending [--type T ...] [--host H] [--dry-run]
+  python submit.py bazaar --pending [--type T ...] [--host H | --host-of N] [--dry-run]
   python submit.py status   (MalwareBazaar holds uploads before publishing them)
 
 <n> is the list number, a full SHA-256, or a unique prefix of 8+ characters.
 --type matches the file's tags (exe, dll, elf, msi, ps1, js, sh, ...).
+--host takes a host or a unique prefix; --host-of N means the host of candidate N
+(list shows it on each host line).
 """
 import argparse
 import json
@@ -77,13 +79,44 @@ def host_of(cand):
     return (urlparse(urls[0]).hostname or "") if urls else ""
 
 
+class SelectError(Exception):
+    """A --host / --host-of that doesn't pick exactly one host."""
+
+
+def has_filter(args):
+    return bool(getattr(args, "type", None) or getattr(args, "host", None) or getattr(args, "host_of", None))
+
+
+def resolve_host(args):
+    """The one host --host-of or --host names, or "" for none."""
+    if getattr(args, "host_of", None) and getattr(args, "host", None):
+        raise SelectError("give --host or --host-of, not both")
+    if getattr(args, "host_of", None):
+        cand, error = find(args.host_of)
+        if error:
+            raise SelectError(error)
+        return host_of(cand)
+    want = (getattr(args, "host", None) or "").lower()
+    if not want:
+        return ""
+    hosts = {(urlparse(u).hostname or "") for c in Candidate.select() for u in json.loads(c.urls)}
+    if want in hosts:
+        return want
+    matches = sorted(h for h in hosts if h.startswith(want))
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise SelectError("no candidate host starts with " + want)
+    raise SelectError(want + " matches several hosts: " + ", ".join(matches) + "; give more of it")
+
+
 def select(args, cfg, statuses):
-    """Candidates in the given statuses, narrowed by --type and --host."""
+    """Candidates in the given statuses, narrowed by --type and --host / --host-of."""
+    host = resolve_host(args)
     rows = list(Candidate.select().where(Candidate.status.in_(statuses)).order_by(Candidate.id))
     types = {t.lower() for t in getattr(args, "type", None) or []}
     if types:
         rows = [c for c in rows if types & {t.lower() for t in file_tags(cfg, c)}]
-    host = (getattr(args, "host", None) or "").lower()
     if host:
         rows = [c for c in rows if any((urlparse(u).hostname or "") == host for u in json.loads(c.urls))]
     return rows
@@ -106,11 +139,16 @@ def cmd_list(args, cfg):
     if not rows:
         print("No candidates." if args.all else "No candidates waiting for review.")
         return 0
+    groups = {}
+    for cand in rows:
+        groups.setdefault(host_of(cand), []).append(cand)
     last_host = None
     for cand in sorted(rows, key=lambda c: (host_of(c), c.id)):
         if host_of(cand) != last_host:
             last_host = host_of(cand)
-            print(last_host)
+            group = groups[last_host]
+            print("%s  (%d file%s: --host-of %d)" % (last_host or "?", len(group),
+                                                     "" if len(group) == 1 else "s", group[0].id))
         age = age_days(cand)
         urls = json.loads(cand.urls)
         more = " (+%d more)" % (len(urls) - 1) if len(urls) > 1 else ""
@@ -186,14 +224,14 @@ def cmd_status(args):
 
 def cmd_skip(args, cfg):
     if args.pending:
-        if not (args.type or args.host):
-            print("skip --pending needs --type or --host, so the whole queue isn't skipped by accident",
+        if not has_filter(args):
+            print("skip --pending needs --type, --host or --host-of, so the whole queue isn't skipped by accident",
                   file=sys.stderr)
             return 1
         rows = select(args, cfg, ["new"])
     else:
-        if args.type or args.host:
-            print("--type and --host go with --pending", file=sys.stderr)
+        if has_filter(args):
+            print("--type, --host and --host-of go with --pending", file=sys.stderr)
             return 1
         cand, error = find(args.sha256)
         if error:
@@ -261,8 +299,8 @@ def cmd_bazaar(args, cfg):
         print("ABUSECH_AUTH_KEY is not set", file=sys.stderr)
         return 1
 
-    if not args.pending and (args.type or args.host):
-        print("--type and --host go with --pending", file=sys.stderr)
+    if not args.pending and has_filter(args):
+        print("--type, --host and --host-of go with --pending", file=sys.stderr)
         return 1
     if not args.pending:
         cand, error = find(args.sha256)
@@ -379,7 +417,8 @@ def main(argv=None):
 
     def filters(p):
         p.add_argument("--type", action="append", default=[], help="file type tag, e.g. exe, elf, ps1 (repeatable)")
-        p.add_argument("--host", help="only files seen on this host")
+        p.add_argument("--host", help="only files seen on this host (a unique prefix is enough, e.g. 144.31)")
+        p.add_argument("--host-of", metavar="N", help="only files from the host of candidate N (shown in list)")
 
     p_list = sub.add_parser("list", help="candidates waiting for review, one row each")
     p_list.add_argument("--all", action="store_true", help="include skipped, submitted and known")
@@ -409,9 +448,19 @@ def main(argv=None):
 
     ensure_tables()
     cfg = load_config()
+    try:
+        return run(args, cfg)
+    except SelectError as e:
+        print(str(e), file=sys.stderr)
+        return 1
+
+
+def run(args, cfg):
     if args.command == "bazaar":
         try:
             return cmd_bazaar(args, cfg)
+        except SelectError:
+            raise
         except Exception as e:
             print("Upload stopped: " + str(e), file=sys.stderr)
             return 1

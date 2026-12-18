@@ -243,10 +243,29 @@ def test_list_filters_and_groups_by_host(env, capsys):
     _third(env, ["elf", "mips"], url="http://b.test/bins/bot_mips")
     assert submit.main(["list", "--type", "elf"]) == 0
     out = capsys.readouterr().out
-    assert "b.test\n" in out and "elf mips" in out and "h.test" not in out
+    assert "b.test  (1 file: --host-of " in out and "elf mips" in out and "h.test" not in out
 
 
 def test_rmm_tools_are_held(env, capsys):
     _third(env, ["msi", "AnyDesk"])
     assert submit.main(["bazaar", "--pending"]) == 0
     assert "Held: AnyDesk" in capsys.readouterr().out
+
+
+def test_host_of_and_host_prefix(env, capsys):
+    a = _third(env, ["elf"], url="http://144.31.225.17/bins/a")
+    b = _third(env, ["elf"], url="http://144.31.225.17/bins/b")
+    _third(env, ["elf"], url="http://144.32.1.1/x")
+    assert submit.main(["bazaar", "--pending", "--host-of", str(a.id)]) == 0
+    assert sorted(_sent(env)) == sorted([a.sha256, b.sha256])
+
+    env["calls"].clear()
+    assert submit.main(["skip", "--pending", "--host", "144.32", "--reason", "x"]) == 0
+    assert Candidate.get(Candidate.urls.contains("144.32.1.1")).status == "skipped"
+
+    capsys.readouterr()
+    assert submit.main(["list", "--host", "144.3"]) == 1  # matches two hosts
+    assert "matches several hosts" in capsys.readouterr().err
+    assert submit.main(["bazaar", "--pending", "--host-of", "999"]) == 1
+    assert submit.main(["list", "--host", "144.31", "--host-of", str(a.id)]) == 1
+    assert _sent(env) == []
