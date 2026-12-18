@@ -30,8 +30,8 @@ class YARAProcessing(DefaultProcessing):
                              ' '.join(map(str, matches)) +
                              " (" + url + " )" + SubCrawlColors.RESET)
             yara_matches["url"] = url
-            yara_matches["hash"] = SubCrawlHelpers.get_sha256(
-                                    http_resp.encode('utf-8'))
+            # Hash the bytes as received, so it matches the payload's SHA-256.
+            yara_matches["hash"] = SubCrawlHelpers.get_sha256(content)
             for match in matches:
                 yara_matches.setdefault("matches", []).append(str(match))
 

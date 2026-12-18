@@ -132,7 +132,7 @@ class MISPStorage(DefaultStorage):
                                 elif module == "TLSHProcessing":
                                     obj.add_attribute('tlsh', value=str(url_content["modules"][module]["tlsh"]))
                                 elif module == "YARAProcessing":
-                                    for rule in url_content["modules"][module]["rules"]:
+                                    for rule in url_content["modules"][module].get("matches", []):
                                         obj.add_attribute('yara', value=str(rule))
 
                     except Exception as e:

@@ -88,7 +88,7 @@ class SqliteStorage(DefaultStorage):
                                     ext.save()
 
                                 elif module == "YARAProcessing":
-                                    for rule in url_content["modules"][module]["rules"]:
+                                    for rule in url_content["modules"][module].get("matches", []):
                                         ext = Extension(key="yara", value=str(rule), url=url)
                                         ext.save()
 
