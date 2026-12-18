@@ -151,6 +151,7 @@ python submit.py unskip 14
 python submit.py bazaar 14 --dry-run                                         # then without --dry-run
 python submit.py bazaar --pending --type exe [--dry-run]                     # everything waiting, filtered
 python submit.py status                                                      # has MalwareBazaar published it yet?
+python submit.py add samples/stage2.bin --source "stage 2 of a PS loader" --tag Remcos  # a file you extracted; then show/bazaar it
 ```
 
 Uploads send the stored bytes (checked against their SHA-256), credited to your abuse.ch account. Remote-access tools that attackers set up (ScreenConnect, AnyDesk and similar) are held out of `--pending` batches; upload them by number if you mean to. MalwareBazaar holds new uploads before publishing them, so `status` tracks when each one goes public.

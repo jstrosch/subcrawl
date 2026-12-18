@@ -22,6 +22,19 @@ class SubCrawlHelpers:
         hash_object = hashlib.sha256(data)
         return hash_object.hexdigest()
 
+    @staticmethod
+    def save_sample(folder, sha256, content):
+        """Store a sample under its SHA-256; never leaves a half-written file under that name."""
+        path = os.path.join(folder, sha256)
+        if os.path.exists(path):
+            return path
+        tmp = path + ".part"
+        with open(tmp, "wb") as f:
+            f.write(content)
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, path)
+        return path
+
     def save_content(file_name, data):
         with open(file_name, "wb") as file:
             file.write(data)

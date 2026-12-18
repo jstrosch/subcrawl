@@ -72,14 +72,7 @@ class CandidateStorage(DefaultStorage):
         return 1
 
     def _save_file(self, sha256, content):
-        path = os.path.join(self.folder, sha256)
-        if os.path.exists(path):
-            return
-        tmp = path + ".part"
-        with open(tmp, "wb") as f:
-            f.write(content)
-        os.chmod(tmp, 0o640)
-        os.replace(tmp, path)  # never leave a half-written sample under its final name
+        SubCrawlHelpers.save_sample(self.folder, sha256, content)
 
     @staticmethod
     def _labels(modules):

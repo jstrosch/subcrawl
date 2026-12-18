@@ -13,6 +13,9 @@ bytes (exactly what the scan saw) to MalwareBazaar on Josh's say.
   python submit.py bazaar <n> [--tag TAG ...] [--dry-run] [--force]
   python submit.py bazaar --pending [--type T ...] [--host H | --host-of N] [--dry-run]
   python submit.py status   (MalwareBazaar holds uploads before publishing them)
+  python submit.py add <file> --source "how you got it" [--url URL ...] [--tag TAG ...]
+      (a file you extracted yourself; it then goes through list, show and bazaar.
+       In the container, put it in the samples folder first.)
 
 <n> is the list number, a full SHA-256, or a unique prefix of 8+ characters.
 --type matches the file's tags (exe, dll, elf, msi, ps1, js, sh, ...).
@@ -29,6 +32,11 @@ from urllib.parse import urlparse
 
 import requests
 import yaml
+
+try:
+    import magic
+except ImportError:  # libmagic missing: add can't run, everything else can
+    magic = None
 
 from processing.payload_processing import payload_tags
 from utils import Candidate, SubCrawlHelpers, ensure_tables
@@ -95,6 +103,8 @@ def resolve_host(args):
         cand, error = find(args.host_of)
         if error:
             raise SelectError(error)
+        if not host_of(cand):
+            raise SelectError("candidate %d was added by hand and has no host" % cand.id)
         return host_of(cand)
     want = (getattr(args, "host", None) or "").lower()
     if not want:
@@ -147,8 +157,11 @@ def cmd_list(args, cfg):
         if host_of(cand) != last_host:
             last_host = host_of(cand)
             group = groups[last_host]
-            print("%s  (%d file%s: --host-of %d)" % (last_host or "?", len(group),
-                                                     "" if len(group) == 1 else "s", group[0].id))
+            if last_host:
+                print("%s  (%d file%s: --host-of %d)" % (last_host, len(group),
+                                                         "" if len(group) == 1 else "s", group[0].id))
+            else:
+                print("added by hand  (%d file%s)" % (len(group), "" if len(group) == 1 else "s"))
         age = age_days(cand)
         urls = json.loads(cand.urls)
         more = " (+%d more)" % (len(urls) - 1) if len(urls) > 1 else ""
@@ -170,8 +183,10 @@ def cmd_show(args, cfg):
     print("[%d] %s  %s  %dd%s" % (cand.id, cand.sha256, cand.status, age, stale))
     print("    type:    %s (%d bytes)" % (cand.file_type, cand.size))
     print("    tags:    " + (", ".join(file_tags(cfg, cand)) or "-"))
-    if cand.status in ("new", "skipped"):
+    if cand.status in ("new", "skipped") and json.loads(cand.urls or "[]"):
         print("    Bazaar:  not found (at scan, %s UTC)" % cand.first_seen.strftime("%Y-%m-%d %H:%M"))
+    elif cand.status in ("new", "skipped"):
+        print("    Bazaar:  not checked yet (added by hand; bazaar checks before sending)")
     print("    URLhaus: %s (file hash)" % (cand.urlhaus or "unknown"))
     for label in json.loads(cand.labels):
         print("    label:   " + label)
@@ -386,8 +401,15 @@ def upload_one(cand, args, cfg, key):
     for tag in file_tags(cfg, cand) + args.tag:
         if tag not in tags:
             tags.append(tag)
-    meta = {"anonymous": 0, "tags": tags, "delivery_method": "web_download",
-            "context": {"comment": "Found at " + ", ".join(defang(u) for u in urls) + " by #subcrawl"}}
+    # A file added by hand carries its --source note; send it with or without a URL.
+    sources = [label.partition(": ")[2] for label in json.loads(cand.labels) if label.startswith("Source: ")]
+    if urls:
+        meta = {"anonymous": 0, "tags": tags, "delivery_method": "web_download",
+                "context": {"comment": "; ".join(sources + ["Found at " + ", ".join(defang(u) for u in urls)
+                                                            + " by #subcrawl"])}}
+    else:
+        meta = {"anonymous": 0, "tags": tags, "delivery_method": "other",
+                "context": {"comment": "; ".join(sources + ["#subcrawl"])}}
     if references:
         meta["references"] = {"urlhaus": references}
 
@@ -411,6 +433,51 @@ def upload_one(cand, args, cfg, key):
         cand.save()
         return "known"
     return "rejected: " + status
+
+
+def cmd_add(args, cfg):
+    """Record a file you extracted yourself as a candidate, so it goes through the same review."""
+    bad = [t for t in args.tag if not TAG_RE.match(t)]
+    if bad:
+        print("tags may only use letters, digits, '.', '-' and spaces: " + ", ".join(bad), file=sys.stderr)
+        return 1
+    if magic is None:
+        print("python-magic (libmagic) isn't installed; run add in the container", file=sys.stderr)
+        return 1
+    for url in args.url:
+        if urlparse(url).scheme not in ("http", "https") or not urlparse(url).hostname:
+            print("not an http(s) URL: " + url, file=sys.stderr)
+            return 1
+    try:
+        with open(args.file, "rb") as f:
+            content = f.read()
+    except OSError as e:
+        print("can't read the file: " + str(e), file=sys.stderr)
+        return 1
+    if not content:
+        print(args.file + " is empty", file=sys.stderr)
+        return 1
+    sha256 = SubCrawlHelpers.get_sha256(content)
+    existing = Candidate.get_or_none(Candidate.sha256 == sha256)
+    if existing is not None:
+        print("Already a candidate: [%d] %s (%s); nothing changed" % (existing.id, sha256, existing.status))
+        return 0
+
+    content_magic = magic.from_buffer(content).lower()
+    tags = []
+    for tag in (payload_tags(cfg, args.url[0] if args.url else args.file, content, content_magic) or []) + args.tag:
+        if tag not in tags:
+            tags.append(tag)
+    folder = os.path.abspath((cfg.get("candidates") or {}).get("folder") or "samples")
+    os.makedirs(folder, exist_ok=True)
+    SubCrawlHelpers.save_sample(folder, sha256, content)
+    cand = Candidate.create(sha256=sha256, file_type=content_magic, size=len(content),
+                            urls=json.dumps(args.url), labels=json.dumps(["Source: " + args.source]),
+                            urlhaus=None, tags=json.dumps(tags))
+    print("Added [%d] %s  %s  (%d bytes)" % (cand.id, sha256, ", ".join(tags) or "no tags", len(content)))
+    print("    type: " + content_magic)
+    print("Check it with: submit.py show %d; upload with: submit.py bazaar %d --dry-run" % (cand.id, cand.id))
+    return 0
 
 
 def main(argv=None):
@@ -447,6 +514,12 @@ def main(argv=None):
     p_bazaar.add_argument("--dry-run", action="store_true", help="show what would be sent; send nothing")
     p_bazaar.add_argument("--force", action="store_true", help="send even if over %d days old" % FRESH_DAYS)
     sub.add_parser("status", help="recheck whether submitted files are public on MalwareBazaar yet")
+    p_add = sub.add_parser("add", help="add a file you extracted yourself as a candidate")
+    p_add.add_argument("file", help="path to the file (in the container: under samples/)")
+    p_add.add_argument("--source", required=True,
+                       help="how you got it; sent as the MalwareBazaar comment, e.g. 'stage 2 of a PS loader'")
+    p_add.add_argument("--url", action="append", default=[], help="where it was served, if known (repeatable)")
+    p_add.add_argument("--tag", action="append", default=[], help="tag you confirmed, e.g. Remcos (repeatable)")
     args = parser.parse_args(argv)
 
     ensure_tables()
@@ -469,7 +542,8 @@ def run(args, cfg):
             return 1
     if args.command == "status":
         return cmd_status(args)
-    return {"list": cmd_list, "show": cmd_show, "skip": cmd_skip, "unskip": cmd_unskip}[args.command](args, cfg)
+    return {"list": cmd_list, "show": cmd_show, "skip": cmd_skip, "unskip": cmd_unskip,
+            "add": cmd_add}[args.command](args, cfg)
 
 
 if __name__ == "__main__":
