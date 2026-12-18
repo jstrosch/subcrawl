@@ -27,6 +27,7 @@ import json
 import os
 import re
 import sys
+import time
 
 from urllib.parse import urlparse
 
@@ -134,10 +135,12 @@ def select(args, cfg, statuses):
 
 
 def short_labels(cand):
-    """ClamAV/YARA labels in brief, e.g. 'Gafgyt (ClamAV)'."""
+    """ClamAV/YARA labels in brief, e.g. 'Gafgyt (ClamAV)'. Source notes are shown in place of the URL."""
     out = []
     for label in json.loads(cand.labels):
         source, _, name = label.partition(": ")
+        if source == "Source":
+            continue
         if source == "ClamAV":
             name = name.split(".")[2].rsplit("-", 2)[0] if name.count(".") >= 2 else name
         out.append("%s (%s)" % (name, source))
@@ -153,6 +156,13 @@ def cmd_list(args, cfg):
     groups = {}
     for cand in rows:
         groups.setdefault(host_of(cand), []).append(cand)
+    def cut(text, width):
+        return text if len(text) <= width else text[:width - 3] + "..."
+
+    tag_text = {c.id: " ".join(file_tags(cfg, c)) or "-" for c in rows}
+    label_text = {c.id: cut(short_labels(c) or "-", 30) for c in rows}
+    tag_w = min(24, max(len(t) for t in tag_text.values()))
+    label_w = max(len(t) for t in label_text.values())
     last_host = None
     for cand in sorted(rows, key=lambda c: (host_of(c), c.id)):
         if host_of(cand) != last_host:
@@ -166,9 +176,11 @@ def cmd_list(args, cfg):
         age = age_days(cand)
         urls = json.loads(cand.urls)
         more = " (+%d more)" % (len(urls) - 1) if len(urls) > 1 else ""
-        print("  [%d] %-9s %-16s %-24s %3dd%s  %s%s" % (
-            cand.id, cand.status, " ".join(file_tags(cfg, cand)) or "-", short_labels(cand) or "-",
-            age, "!" if age >= FRESH_DAYS else "", defang(urls[0]) if urls else "", more))
+        where = defang(urls[0]) if urls else cut("; ".join(
+            label.partition(": ")[2] for label in json.loads(cand.labels) if label.startswith("Source: ")), 60)
+        print("  [%d] %-9s %-*s  %-*s  %3dd%s  %s%s" % (
+            cand.id, cand.status, tag_w, cut(tag_text[cand.id], tag_w), label_w, label_text[cand.id],
+            age, "!" if age >= FRESH_DAYS else " ", where, more))
     print("\n%d candidate(s). Details: submit.py show <n>. Over %d days old: marked !"
           % (len(rows), FRESH_DAYS))
     return 0
@@ -286,11 +298,42 @@ def cmd_unskip(args, cfg):
     return 0
 
 
+# abuse.ch answers 502/503/504 now and then when busy. Those, and dropped
+# connections, are retried after a growing wait; every other error is final.
+RETRY_STATUSES = (502, 503, 504)
+RETRY_WAITS = (5, 15, 45)  # seconds before each retry
+PACE_SECONDS = 1.0  # minimum gap between requests, so batches don't hammer the API
+_last_request = [0.0]
+
+
+def _sleep(seconds):  # tests replace this
+    time.sleep(seconds)
+
+
 def _post(url, key, **kwargs):
-    resp = requests.post(url, headers={"Auth-Key": key}, timeout=TIMEOUT, **kwargs)
-    if resp.status_code >= 400:
-        raise RuntimeError("HTTP %d from %s" % (resp.status_code, url))
-    return resp.json()
+    """POST to an abuse.ch API, paced, retrying busy answers. Retrying an upload is safe:
+    if the first try did land, MalwareBazaar answers file_already_known and nothing is sent twice."""
+    for attempt in range(len(RETRY_WAITS) + 1):
+        gap = PACE_SECONDS - (time.monotonic() - _last_request[0])
+        if gap > 0:
+            _sleep(gap)
+        _last_request[0] = time.monotonic()
+        try:
+            resp = requests.post(url, headers={"Auth-Key": key}, timeout=TIMEOUT, **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as e:
+            problem, error = type(e).__name__, RuntimeError("no answer from %s: %s" % (url, type(e).__name__))
+        else:
+            if resp.status_code < 400:
+                return resp.json()
+            problem, error = "HTTP %d" % resp.status_code, RuntimeError("HTTP %d from %s" % (resp.status_code, url))
+            if resp.status_code not in RETRY_STATUSES:
+                raise error
+        if attempt == len(RETRY_WAITS):
+            raise error
+        wait = RETRY_WAITS[attempt]
+        print("abuse.ch busy (%s); retrying in %ds (%d of %d)" % (problem, wait, attempt + 1, len(RETRY_WAITS)),
+              file=sys.stderr)
+        _sleep(wait)
 
 
 # Tags that hold a file out of --pending batches for a decision: legitimate
