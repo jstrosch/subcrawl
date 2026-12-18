@@ -184,3 +184,11 @@ def test_entries_say_how_they_were_reached(engine, site, monkeypatch):
 def test_seed_file_label(engine):
     assert engine.seed_label("urls/urlhaus_2026-12-18.txt") == "urlhaus_2026-12-18"
     assert engine.seed_label(None) == "file"
+
+
+def test_seed_lines_carry_their_source(engine):
+    assert engine.read_seed("http://h.test/a.exe urlhaus\n", "file") == ("http://h.test/a.exe", "urlhaus")
+    assert engine.read_seed("  http://h.test/a.exe  \n", "batch") == ("http://h.test/a.exe", "batch")
+    assert engine.read_seed("\n", "batch") == ("", "batch")
+    assert engine.source_label({"urlhaus", "otx"}, "file") == "otx+urlhaus"
+    assert engine.source_label(None, "batch") == "batch"

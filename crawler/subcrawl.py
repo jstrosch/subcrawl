@@ -150,12 +150,16 @@ def main(argv):
     logger.info("[ENGINE] Parsing input sources...")
 
     # region gather input URLs
+    # Each seed may name its source ("url source"); a host seen from several sources gets all of them.
+    default_source = options.source or ("kafka" if options.kafka else seed_label(options.file_path))
+    host_sources = dict()
     if options.kafka and consumer:
         logger.info("[ENGINE] Using Kafka queue for URL processing...")
         for message in consumer:
-            url = message.value
+            url, source = read_seed(message.value, default_source)
             if SubCrawlHelpers.is_valid_url(url):
                 parsed = urlparse(url)
+                host_sources.setdefault(parsed.netloc, set()).add(source)
                 if parsed.netloc not in scraped_domains:
                     # Keep the full URL: its file is fetched, then its folders walked.
                     scrape_urls.add(url)
@@ -169,8 +173,11 @@ def main(argv):
             with open(options.file_path, 'r') as f:
                 for url in f:
                     try:
-                        url = url.strip()
+                        url, source = read_seed(url, default_source)
+                        if not url:
+                            continue
                         parsed = urlparse(url)
+                        host_sources.setdefault(parsed.netloc, set()).add(source)
                         if parsed.netloc not in scraped_domains:
                             # Keep the full URL: its file is fetched, then its folders walked.
                             scrape_urls.add(url)
@@ -194,7 +201,6 @@ def main(argv):
     distinct_urls = list()
     # How each URL was reached, for submit.py yield: the seed itself, or one of its parent folders.
     reached = dict()
-    seed_source = options.source or ("kafka" if options.kafka else seed_label(options.file_path))
     for start_url in scrape_urls:
         reached.setdefault(start_url, "seed")
         # A seed that names a file (any type, with or without an extension) is
@@ -245,7 +251,8 @@ def main(argv):
         for url in domain_urls[domain]:
             url_list.append(url)
         list_of_domains.append((url_list, global_cfg, processing_modules,
-                                {u: reached.get(u, "parent") for u in url_list}, seed_source))
+                                {u: reached.get(u, "parent") for u in url_list},
+                                source_label(host_sources.get(domain), default_source)))
 
     # batch defines amount of domains to scan before calling storage modules
     for batch_urls in chunks(list_of_domains,
@@ -502,6 +509,19 @@ def summary_line(url, content, module_results):
     return "  ".join(parts)
 
 
+def read_seed(line, default):
+    """(url, source) from a seed line: "url" or "url source". URLs have no spaces."""
+    parts = (line or "").split()
+    if not parts:
+        return "", default
+    return parts[0], (parts[1] if len(parts) > 1 else default)
+
+
+def source_label(sources, default):
+    """Every source that named this host, e.g. otx+urlhaus."""
+    return "+".join(sorted(sources)) if sources else default
+
+
 def seed_label(path):
     """A seed file's name without folders or extension, e.g. urls/urlhaus_2026-12-18.txt -> urlhaus_2026-12-18."""
     return os.path.splitext(os.path.basename(path or ""))[0] or "file"
@@ -568,8 +588,8 @@ def setup_args(argv):
     parser.add_argument('-s', '--storage', action="store", dest="storage_modules", help="Storage modules to be executed comma separated.")
 
     parser.add_argument('--source', action="store", dest="source",
-                        help="Label for where the seeds came from, e.g. urlhaus or otx "
-                             "(default: kafka, or the seed file's name). Shown in submit.py yield.")
+                        help="Source for seed lines that don't name one (a line may be 'url source'); "
+                             "default: kafka, or the seed file's name. Shown in submit.py yield.")
 
     parser.add_argument('--allow-private', action="store_true", dest="allow_private", help="Allow crawling hosts on loopback or private addresses (testing only).")
 
