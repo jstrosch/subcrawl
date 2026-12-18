@@ -3,11 +3,10 @@ import os
 import falcon
 from jinja2 import Environment, FileSystemLoader
 from markupsafe import Markup
-from utils import db, Domain, Url, Extension, Tag, DomainTag, fn
+from utils import db, Domain, Url, Extension, Tag, DomainTag, fn, ensure_tables
 
 db.connect()
-if len(db.get_tables()) == 0:
-    db.create_tables([Domain, Url, Extension, Tag, DomainTag])
+ensure_tables()
 
 colors = ["orange", "yellow", "olive", "green", "teal", "blue", "violet", "purple", "pink", "brown", "grey"]
 

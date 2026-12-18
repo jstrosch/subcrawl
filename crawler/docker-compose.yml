@@ -4,6 +4,8 @@ services:
     build: .
     ports:
       - "127.0.0.1:8000:8000"
+    environment:
+      SUBCRAWL_DB: /subcrawl/data/subcrawl.db
     env_file:
       - path: .env
         required: false
@@ -11,6 +13,8 @@ services:
       - "/var/log/subcrawl:/var/log/subcrawl:rw"
       # Put the cluster's http_ca.crt here and set elasticsearch.ca_cert to certs/http_ca.crt.
       - "./certs:/subcrawl/certs:ro"
+      # SQLite results survive rebuilds on this named volume.
+      - "subcrawl-data:/subcrawl/data"
     depends_on:
       - "kafka"
   
@@ -36,3 +40,6 @@ services:
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+
+volumes:
+  subcrawl-data:

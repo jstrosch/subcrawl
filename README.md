@@ -100,7 +100,7 @@ In addition to the SQLite storage module, a simple web UI was developed that all
 
 However, if this UI is not sufficient for the subsequent evaluation of the data, the MISP storage module can be activated alternatively or additionally. The corresponding settings must be made in `config.yml` under the `MISP` section. 
 
-The following two commands are enough to clone the GIT repository, create the Docker container and start it directly. Afterwards the web UI can be reached at the address `https://localhost:8000/`. Please note, once the containers have started the input modules will begin to add URLs to the processing queue and the engine will begin crawling hosts.
+The following two commands are enough to clone the GIT repository, create the Docker container and start it directly. Afterwards the web UI can be reached at the address `https://localhost:8000/`. The input modules (`urlhaus`, `phishtank`) and the queue service (`subcrawl`) do not start on their own: the URLhaus and PhishTank modules queue whole unfiltered exports. Start one by hand with `docker compose exec web supervisorctl start <name>`.
 
 
 ```
@@ -239,7 +239,7 @@ Since the installation and configuration of MISP can be time-consuming, we imple
 
 ![SQLite UI](images/sqlite-storage.png)
 
-To browse the database without the web UI, [Datasette](https://datasette.io/) works directly on `crawler/utils/subcrawl.db`.
+To browse the database without the web UI, [Datasette](https://datasette.io/) works directly on the database. Under Docker Compose it lives at `/subcrawl/data/subcrawl.db` on the `subcrawl-data` volume (set by `SUBCRAWL_DB`); outside Docker the default is `crawler/utils/subcrawl.db`.
 
 #### MISP
 

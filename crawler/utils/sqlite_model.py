@@ -4,7 +4,8 @@ from peewee import *
 from playhouse.hybrid import hybrid_property
 import datetime
 
-db = SqliteDatabase('utils/subcrawl.db')
+# SUBCRAWL_DB lets Docker keep the database on a volume; the default is the old path.
+db = SqliteDatabase(os.environ.get('SUBCRAWL_DB') or 'utils/subcrawl.db')
 
 
 class BaseModel(Model):
@@ -40,3 +41,8 @@ class Tag(BaseModel):
 class DomainTag(BaseModel):
     domain = ForeignKeyField(Domain, backref='domaintag')
     tag = ForeignKeyField(Tag, backref='domaintag')
+
+
+def ensure_tables():
+    """Create the tables on a new, empty database (safe to call repeatedly)."""
+    db.create_tables([Domain, Url, Extension, Tag, DomainTag], safe=True)

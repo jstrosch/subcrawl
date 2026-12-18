@@ -6,7 +6,7 @@ from io import StringIO
 from urllib.parse import urlparse
 
 import requests
-from utils import Domain, DomainTag, Extension, Tag, Url, db, fn
+from utils import Domain, DomainTag, Extension, Tag, Url, db, ensure_tables, fn
 from utils import SubCrawlColors, SubCrawlHelpers
 from .default_storage import DefaultStorage
 
@@ -19,6 +19,8 @@ class SqliteStorage(DefaultStorage):
     def __init__(self, config, logger):
         self.cfg = config
         self.logger = logger
+        # A fresh volume holds no tables until the web UI has run once.
+        ensure_tables()
 
     def load_scraped_domains(self):
         domains = Domain.select()
