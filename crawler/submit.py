@@ -14,6 +14,8 @@ bytes (exactly what the scan saw) to MalwareBazaar on Josh's say.
   python submit.py bazaar --pending [--type T ...] [--host H | --host-of N] [--dry-run]
   python submit.py status   (MalwareBazaar holds uploads before publishing them)
   python submit.py yield    (what each seed source and way of reaching found)
+  python submit.py urlhaus <n> [--tag TAG ...] [--dry-run]   (payload URLs URLhaus doesn't list)
+  python submit.py urlhaus --pending [--type T ...] [--host H | --host-of N] [--dry-run]
   python submit.py add <file> --source "how you got it" [--url URL ...] [--tag TAG ...]
       (a file you extracted yourself; it then goes through list, show and bazaar.
        In the container, put it in the samples folder first.)
@@ -43,11 +45,13 @@ except ImportError:  # libmagic missing: add can't run, everything else can
 from processing.payload_processing import payload_tags
 from utils import Candidate, SubCrawlHelpers, ensure_tables
 from utils.sqlite_model import utcnow
+from utils.safe_http import crawl_session
 
 # MalwareBazaar asks for samples no older than this.
 FRESH_DAYS = 10
 BAZAAR_API = "https://mb-api.abuse.ch/api/v1/"
 URLHAUS_URL_API = "https://urlhaus-api.abuse.ch/v1/url/"
+URLHAUS_SUBMIT_API = "https://urlhaus.abuse.ch/api/"  # submissions: a different host from lookups
 TIMEOUT = 60
 SOURCE_MAX = 300  # --source note length; it is sent as the upload comment
 TAG_RE = re.compile(r"^[A-Za-z0-9.\- ]+$")  # characters MalwareBazaar accepts in a tag
@@ -314,7 +318,7 @@ def _sleep(seconds):  # tests replace this
     time.sleep(seconds)
 
 
-def _post(url, key, **kwargs):
+def _post(url, key, raw=False, **kwargs):
     """POST to an abuse.ch API, paced, retrying busy answers. Retrying an upload is safe:
     if the first try did land, MalwareBazaar answers file_already_known and nothing is sent twice."""
     for attempt in range(len(RETRY_WAITS) + 1):
@@ -328,7 +332,7 @@ def _post(url, key, **kwargs):
             problem, error = type(e).__name__, RuntimeError("no answer from %s: %s" % (url, type(e).__name__))
         else:
             if resp.status_code < 400:
-                return resp.json()
+                return resp if raw else resp.json()
             problem, error = "HTTP %d" % resp.status_code, RuntimeError("HTTP %d from %s" % (resp.status_code, url))
             if resp.status_code not in RETRY_STATUSES:
                 raise error
@@ -523,6 +527,127 @@ def cmd_yield(args, cfg):
     return 0
 
 
+def urlhaus_targets(cand):
+    """(url, reason) for each of the candidate's URLs: reason None means worth sending to URLhaus.
+    Guessed URLs on a host where the same file showed up at several paths are artefacts of a
+    server that answers every path with it, not real distribution URLs."""
+    urls = json.loads(cand.urls or "[]")
+    origins = json.loads(cand.origins or "{}")
+    per_host = {}  # by hostname, so a guessed port counts as the same host
+    for url in urls:
+        host = urlparse(url).hostname or ""
+        per_host[host] = per_host.get(host, 0) + 1
+    out = []
+    for url in urls:
+        origin = origins.get(url) or {}
+        if origin.get("urlhaus") == "submitted":
+            out.append((url, "already sent"))
+        elif origin.get("urlhaus") == "listed":
+            out.append((url, "URLhaus lists it"))
+        elif origin.get("reached") in ("guess", "port") and per_host[urlparse(url).hostname or ""] > 1:
+            out.append((url, "guessed path on a host serving this file at several paths"))
+        else:
+            out.append((url, None))
+    return out
+
+
+def still_serving(url, cand):
+    """True if the URL answers 200 with exactly this file now (URLhaus wants live payload URLs)."""
+    session = crawl_session(False)
+    try:
+        resp = session.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False, verify=False)
+        if resp.status_code != 200:
+            return False
+        body = resp.raw.read(cand.size + 1, decode_content=True)
+        return SubCrawlHelpers.get_sha256(body) == cand.sha256
+    except Exception:
+        return False
+    finally:
+        session.close()
+
+
+def urlhaus_one(cand, args, cfg, key):
+    """Check and (unless dry run) submit the candidate's unlisted payload URLs; returns counts."""
+    counts = {"sent": 0, "listed": 0, "skipped": 0, "offline": 0}
+    origins = json.loads(cand.origins or "{}")
+    tags = []
+    for tag in file_tags(cfg, cand) + args.tag:
+        if tag not in tags and TAG_RE.match(tag):
+            tags.append(tag)
+    for url, reason in urlhaus_targets(cand):
+        origin = origins.setdefault(url, {})
+        if reason:
+            print("  skip  %s  (%s)" % (defang(url), reason))
+            counts["skipped"] += 1
+            continue
+        found = _post(URLHAUS_URL_API, key, data={"url": url}).get("query_status")
+        if found not in ("ok", "no_results"):
+            raise RuntimeError("URLhaus answered %s to the lookup; nothing sent" % found)
+        if found == "ok":
+            origin["urlhaus"] = "listed"
+            print("  known %s  (URLhaus lists it now)" % defang(url))
+            counts["listed"] += 1
+            continue
+        if not still_serving(url, cand):
+            print("  down  %s  (not serving this file now; URLhaus only takes live URLs)" % defang(url))
+            counts["offline"] += 1
+            continue
+        body = {"anonymous": "0",
+                "submission": [{"url": url, "threat": "malware_download", "tags": tags}]}
+        if args.dry_run:
+            print("  would send %s  %s" % (defang(url), json.dumps(body["submission"][0]["tags"])))
+            continue
+        answer = _post(URLHAUS_SUBMIT_API, key, raw=True, json=body)
+        origin["urlhaus"] = "submitted"
+        origin["urlhaus_answer"] = (answer.text or "").strip()[:200]
+        origin["urlhaus_sent_at"] = utcnow().isoformat()
+        cand.origins = json.dumps(origins)
+        cand.save()  # at once: a later failure must not lose the record and send it twice
+        print("  sent  %s  -> %s" % (defang(url), origin["urlhaus_answer"] or "HTTP %d" % answer.status_code))
+        counts["sent"] += 1
+    cand.origins = json.dumps(origins)
+    cand.save()
+    return counts
+
+
+def cmd_urlhaus(args, cfg):
+    """Submit payload URLs URLhaus doesn't list: rechecked, live and serving the file, sent once."""
+    bad = [t for t in args.tag if not TAG_RE.match(t)]
+    if bad:
+        print("tags may only use letters, digits, '.', '-' and spaces: " + ", ".join(bad), file=sys.stderr)
+        return 1
+    key = os.environ.get("ABUSECH_AUTH_KEY")
+    if not key:
+        print("ABUSECH_AUTH_KEY is not set", file=sys.stderr)
+        return 1
+    if not args.pending and has_filter(args):
+        print("--type, --host and --host-of go with --pending", file=sys.stderr)
+        return 1
+    if args.pending:
+        cands = select(args, cfg, ["new", "submitted", "known"])  # skipped files stay out
+    else:
+        cand, error = find(args.sha256)
+        if error:
+            print(error, file=sys.stderr)
+            return 1
+        if cand.status == "skipped":
+            print("[%d] is skipped (%s); nothing sent" % (cand.id, cand.reason or "no reason"), file=sys.stderr)
+            return 1
+        cands = [cand]
+    total = {}
+    for cand in cands:
+        print("[%d] %s" % (cand.id, cand.sha256))
+        try:
+            for k, v in urlhaus_one(cand, args, cfg, key).items():
+                total[k] = total.get(k, 0) + v
+        except Exception as e:
+            print("  stopped: " + str(e), file=sys.stderr)
+            total["errors"] = total.get("errors", 0) + 1
+    print("\n" + ", ".join("%s: %d" % kv for kv in sorted(total.items())) +
+          ("  (dry run: nothing sent)" if args.dry_run else ""))
+    return 1 if total.get("errors") else 0
+
+
 def cmd_add(args, cfg):
     """Record a file you extracted yourself as a candidate, so it goes through the same review."""
     bad = [t for t in args.tag if not TAG_RE.match(t)]
@@ -618,6 +743,13 @@ def main(argv=None):
     p_bazaar.add_argument("--dry-run", action="store_true", help="show what would be sent; send nothing")
     p_bazaar.add_argument("--force", action="store_true", help="send even if over %d days old" % FRESH_DAYS)
     sub.add_parser("status", help="recheck whether submitted files are public on MalwareBazaar yet")
+    p_uh = sub.add_parser("urlhaus", help="submit payload URLs URLhaus doesn't list (live, rechecked, once)")
+    uh_target = p_uh.add_mutually_exclusive_group(required=True)
+    uh_target.add_argument("sha256", nargs="?", help=target_help)
+    uh_target.add_argument("--pending", action="store_true", help="every candidate not skipped; try --dry-run first")
+    p_uh.add_argument("--tag", action="append", default=[], help="extra tag (repeatable)")
+    filters(p_uh)
+    p_uh.add_argument("--dry-run", action="store_true", help="check everything, send nothing")
     sub.add_parser("yield", help="files found per seed source and way reached, and what became of them")
     p_add = sub.add_parser("add", help="add a file you extracted yourself as a candidate")
     p_add.add_argument("file", help="path to the file (in the container: under samples/)")
@@ -644,6 +776,14 @@ def run(args, cfg):
             raise
         except Exception as e:
             print("Upload stopped: " + str(e), file=sys.stderr)
+            return 1
+    if args.command == "urlhaus":
+        try:
+            return cmd_urlhaus(args, cfg)
+        except SelectError:
+            raise
+        except Exception as e:
+            print("URLhaus stopped: " + str(e), file=sys.stderr)
             return 1
     if args.command == "status":
         return cmd_status(args)
