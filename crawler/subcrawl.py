@@ -600,7 +600,7 @@ def expand_host(domain_urls, expand):
     """Guess folders and ports on a host that served a payload. Every request counts against
     one budget for the host. Only payloads and listings are hits (listings are followed);
     other pages are recorded like any page; a repeated body is stored once. Every guess is
-    tried unless stop_after_identical is set (Josh, 18 Dec: default off); listings never count."""
+    tried unless stop_after_identical is set (config.yml: 3, Josh 19 Dec; 0 = never); listings never count."""
     global process_budget
     budget = {"left": int(expand.get("max_guesses") or 60)}
     process_budget = budget
