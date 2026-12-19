@@ -306,7 +306,23 @@ def cmd_status(args):
 
 
 def cmd_skip(args, cfg):
-    if args.pending:
+    if args.queue == "urlhaus":
+        skipped = 0
+        for cand in select(args, cfg, ["new", "submitted", "known", ON_BAZAAR]):
+            origins = json.loads(cand.origins or "{}")
+            waiting = [url for url, state in urlhaus_targets(cand) if state is None]
+            for url in waiting:
+                origins.setdefault(url, {}).update({"urlhaus": "skipped", "urlhaus_skip_reason": args.reason})
+            if waiting:
+                cand.origins = json.dumps(origins)
+                cand.save()
+                skipped += len(waiting)
+                print("Skipped %d URL(s) of [%d]: %s" % (len(waiting), cand.id, args.reason))
+        print("%d URL(s) skipped. Undo: submit.py unskip <n>." % skipped)
+        return 0
+    if args.queue == "bazaar":
+        rows = select(args, cfg, ["new"])
+    elif args.pending:
         if not has_filter(args):
             print("skip --pending needs --type, --host or --host-of, so the whole queue isn't skipped by accident",
                   file=sys.stderr)
@@ -328,7 +344,7 @@ def cmd_skip(args, cfg):
         cand.status, cand.reason = "skipped", args.reason
         cand.save()
         print("Skipped [%d] %s: %s" % (cand.id, cand.sha256, args.reason))
-    if args.pending:
+    if args.pending or args.queue:
         print("%d skipped." % len(rows))
     return 0
 
@@ -339,8 +355,18 @@ def cmd_unskip(args, cfg):
         print(error, file=sys.stderr)
         return 1
     if cand.status != "skipped":
-        print("[%d] is %s, not skipped" % (cand.id, cand.status), file=sys.stderr)
-        return 1
+        origins = json.loads(cand.origins or "{}")
+        back = [url for url, o in origins.items() if (o or {}).get("urlhaus") == "skipped"]
+        if not back:
+            print("[%d] is %s, not skipped" % (cand.id, cand.status), file=sys.stderr)
+            return 1
+        for url in back:
+            origins[url]["urlhaus"] = "not listed"
+            origins[url].pop("urlhaus_skip_reason", None)
+        cand.origins = json.dumps(origins)
+        cand.save()
+        print("[%d]: %d URL(s) back in the URLhaus queue" % (cand.id, len(back)))
+        return 0
     folder = os.path.abspath((cfg.get("candidates") or {}).get("folder") or "samples")
     back = "new" if os.path.exists(os.path.join(folder, cand.sha256)) else ON_BAZAAR  # no file: URL only
     cand.status, cand.reason = back, "unskipped " + utcnow().strftime("%Y-%m-%d") + \
@@ -554,7 +580,7 @@ def cmd_yield(args, cfg):
         origins = json.loads(cand.origins or "{}")
         for url, state in urlhaus_targets(cand):
             origin = origins.get(url) or {}
-            if state in ("catch-all", "unknown") or origin.get("urlhaus") == "listed":
+            if state in ("catch-all", "unknown", "skipped") or origin.get("urlhaus") == "listed":
                 continue  # listed at scan: nothing for us to add
             key = (origin.get("source") or "unknown", origin.get("reached") or "unknown")
             c = url_rows.setdefault(key, {"urls": 0, "sent": 0, "listed": 0, "down": 0, "waiting": 0})
@@ -588,7 +614,8 @@ def cmd_yield(args, cfg):
 
 ON_BAZAAR = "on-bazaar"  # MalwareBazaar had the file at scan; only its URL is for URLhaus
 URL_STATES = {"sent": "already sent", "listed": "URLhaus lists it", "catch-all":
-              "guessed path on a host serving this file at several paths", "down": "not serving it when checked"}
+              "guessed path on a host serving this file at several paths", "down": "not serving it when checked",
+              "skipped": "skipped by you"}
 
 
 def yield_urls(url_rows):
@@ -626,6 +653,8 @@ def urlhaus_targets(cand):
             out.append((url, "catch-all"))
         elif seen == "down":
             out.append((url, "down"))
+        elif seen == "skipped":
+            out.append((url, "skipped"))
         elif seen == "not listed":
             out.append((url, None))
         else:
@@ -677,7 +706,7 @@ def urlhaus_one(cand, args, cfg, key, only=None, checked=False):
         if only and url != only:
             continue
         origin = origins.setdefault(url, {})
-        if state in ("sent", "listed", "catch-all") or (state == "down" and args.pending):
+        if state in ("sent", "listed", "catch-all", "skipped") or (state == "down" and args.pending):
             print("  skip  %s  (%s)" % (defang(url), URL_STATES[state]))
             counts["skipped"] += 1
             continue
@@ -898,6 +927,9 @@ def main(argv=None):
     skip_target = p_skip.add_mutually_exclusive_group(required=True)
     skip_target.add_argument("sha256", nargs="?", help=target_help)
     skip_target.add_argument("--pending", action="store_true", help="every waiting candidate matching the filters")
+    skip_target.add_argument("--queue", choices=["bazaar", "urlhaus"],
+                             help="everything waiting in one queue of list (filters optional); urlhaus skips "
+                                  "only the URLs, so files stay in the MalwareBazaar queue")
     p_skip.add_argument("--reason", required=True, help="why, e.g. goodware or adware")
     filters(p_skip)
     p_unskip = sub.add_parser("unskip", help="put a skipped candidate back in the queue")

@@ -148,6 +148,7 @@ The [ExternalIntel](https://github.com/jstrosch/subcrawl/blob/main/crawler/proce
 python submit.py list [--all] [--type exe] [--host 144.31 | --host-of 14]   # one row each, grouped by host
 python submit.py show 14                                                     # everything about one file
 python submit.py skip 14 --reason "goodware"                                 # or: skip --pending --type js --reason "..."
+python submit.py skip --queue urlhaus --reason "not sending"                  # clear a queue of list (bazaar or urlhaus); unskip <n> undoes
 python submit.py unskip 14
 python submit.py bazaar 14 --dry-run                                         # then without --dry-run
 python submit.py bazaar --pending --type exe [--dry-run]                     # everything waiting, filtered

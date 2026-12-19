@@ -195,3 +195,24 @@ def test_url_refuses_unknown_files_dead_and_listed_urls(url_env):
 def test_url_dry_run_records_nothing(url_env):
     assert submit.main(["urlhaus", "--url", "http://h.test/a", "--dry-run"]) == 0
     assert _sent(url_env) == [] and Candidate.select().count() == 0
+
+
+def test_skip_queue_urlhaus_skips_urls_only_and_unskip_restores(env, capsys):
+    _make(["http://h.test/a", "http://h.test/b"],
+          {"http://h.test/a": {"urlhaus": "not listed"}, "http://h.test/b": {"urlhaus": "submitted"}})
+    assert submit.main(["skip", "--queue", "urlhaus", "--reason", "not sending"]) == 0
+    cand = Candidate.get()
+    origins = json.loads(cand.origins)
+    assert cand.status == "new"  # the file stays in the MalwareBazaar queue
+    assert origins["http://h.test/a"]["urlhaus"] == "skipped" and origins["http://h.test/b"]["urlhaus"] == "submitted"
+    assert submit.main(["urlhaus", "--pending"]) == 0 and _sent(env) == []
+    assert submit.main(["list"]) == 0
+    assert "0 URL(s) waiting" in capsys.readouterr().out
+    assert submit.main(["unskip", "1"]) == 0
+    assert json.loads(Candidate.get().origins)["http://h.test/a"]["urlhaus"] == "not listed"
+
+
+def test_skip_queue_bazaar_needs_no_filter(env):
+    _make(["http://h.test/a"], {})
+    assert submit.main(["skip", "--queue", "bazaar", "--reason", "not sending"]) == 0
+    assert Candidate.get().status == "skipped"
