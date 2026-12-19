@@ -179,18 +179,22 @@ def list_urls(args, cfg):
     if not lines:
         print("  none" + ("" if args.all else " waiting"))
     else:
+        # One line per file, its URLs beneath: urlhaus <n> sends every waiting URL of that file.
         id_w = max(len("[%d]" % c.id) for _, c, _, _ in lines)
-        tag_w = min(24, max(len(" ".join(file_tags(cfg, c)) or "-") for _, c, _, _ in lines))
-        sig_w = min(20, max(len(c.signature or "-") for _, c, _, _ in lines))
-        origins = {}
-        for host, cand, url, state in sorted(lines, key=lambda l: (l[0], l[1].id, l[2])):
-            origin = origins.setdefault(cand.id, json.loads(cand.origins or "{}")).get(url) or {}
-            print("  %-*s %-*s  %-*s  %s  (%s)%s" % (
-                id_w, "[%d]" % cand.id, tag_w, (" ".join(file_tags(cfg, cand)) or "-")[:tag_w],
-                sig_w, (cand.signature or "-")[:sig_w], defang(url), origin.get("reached") or "?",
-                "  " + URL_STATES[state] if state else ""))
+        by_file = {}
+        for host, cand, url, state in lines:
+            by_file.setdefault(cand.id, (host, cand, []))[2].append((url, state))
+        for host, cand, urls in sorted(by_file.values(), key=lambda f: (f[0], f[1].id)):
+            origins = json.loads(cand.origins or "{}")
+            print("  %-*s %s  %s  %s" % (id_w, "[%d]" % cand.id, " ".join(file_tags(cfg, cand)) or "-",
+                                       cand.signature or "-", cand.sha256[:12]))
+            for url, state in sorted(urls):
+                origin = origins.get(url) or {}
+                print("  %s   %s  (%s)%s" % (" " * id_w, defang(url), origin.get("reached") or "?",
+                                           "  " + URL_STATES[state] if state else ""))
     waiting = sum(1 for l in lines if l[3] is None)
-    print("\n%d URL(s) waiting. Send: submit.py urlhaus <n>, or --pending (try --dry-run first)."
+    print("\n%d URL(s) waiting. Send: submit.py urlhaus <n> (every waiting URL under that file), or --pending "
+          "(try --dry-run first)."
           % waiting + ("  %d guessed path(s) on catch-all hosts left out." % hidden if hidden else ""))
 
 
@@ -257,8 +261,8 @@ def cmd_show(args, cfg):
     for url, state in urlhaus_targets(cand):
         origin = origins.get(url) or {}
         note = {None: "waiting for URLhaus", "unknown": ""}.get(state, URL_STATES.get(state, ""))
-        if state == "sent" and origin.get("urlhaus_answer"):
-            note += ": " + origin["urlhaus_answer"]
+        if origin.get("urlhaus_answer") and state in ("sent", None):
+            note += ("; last answer" if state is None else "") + ": " + origin["urlhaus_answer"]
         print("    url:     %s  (%s)%s" % (defang(url), origin.get("reached") or "?", "  URLhaus: " + note if note else ""))
     if cand.reason:
         print("    note:    " + cand.reason)
@@ -732,12 +736,18 @@ def urlhaus_one(cand, args, cfg, key, only=None, checked=False):
             print("  would send %s  %s" % (defang(url), json.dumps(tags)))
             continue
         answer = _post(URLHAUS_SUBMIT_API, key, raw=True, json=body)
-        origin["urlhaus"] = "submitted"
-        origin["urlhaus_answer"] = (answer.text or "").strip()[:200]
+        text = (answer.text or "").strip()[:200]
+        origin["urlhaus_answer"] = text
         origin["urlhaus_sent_at"] = utcnow().isoformat()
-        keep()  # at once: a later failure must not lose the record and send it twice
-        print("  sent  %s  -> %s" % (defang(url), origin["urlhaus_answer"] or "HTTP %d" % answer.status_code))
-        counts["sent"] += 1
+        if text.lower().startswith("inserted"):  # URLhaus's success answer: "inserted: <url>"
+            origin["urlhaus"] = "submitted"
+            keep()  # at once: a later failure must not lose the record and send it twice
+            print("  sent  %s  -> %s" % (defang(url), text))
+            counts["sent"] += 1
+        else:  # not taken: stays in the queue, with the answer shown in show
+            keep()
+            print("  NOT TAKEN  %s  -> %s" % (defang(url), text or "HTTP %d, no answer" % answer.status_code))
+            counts["not taken"] = counts.get("not taken", 0) + 1
     keep()
     return counts
 
@@ -844,7 +854,7 @@ def cmd_urlhaus(args, cfg):
             total["errors"] = total.get("errors", 0) + 1
     print("\n" + ", ".join("%s: %d" % kv for kv in sorted(total.items())) +
           ("  (dry run: nothing sent)" if args.dry_run else ""))
-    return 1 if total.get("errors") else 0
+    return 1 if total.get("errors") or total.get("not taken") else 0
 
 
 def cmd_add(args, cfg):
