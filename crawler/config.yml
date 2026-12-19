@@ -133,4 +133,4 @@ expand:
   ports: [8080, 8000, 81, 443]
   numbered: 10          # also try /1/ to /10/
   connect_timeout: 3    # seconds, for the quick check before HTTP on another port
-  stop_after_identical: 0  # stop guessing a host after N identical pages; 0 = try every guess
+  stop_after_identical: 3  # stop guessing a host after N identical non-listing pages (catch-all servers); 0 = try every guess

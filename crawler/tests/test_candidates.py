@@ -87,7 +87,7 @@ def test_list_and_skip(tmp_path):
     out = _run(tmp_path, f"import submit; submit.main(['skip', {SHA[:10]!r}, '--reason', 'goodware'])")
     assert "Skipped [1] " + SHA in out
     assert _rows(tmp_path)[0][5:] == ("skipped", "goodware")
-    assert "No candidates waiting" in _run(tmp_path, "import submit; submit.main(['list'])")
+    assert "none waiting for review" in _run(tmp_path, "import submit; submit.main(['list'])")
     assert "skipped" in _run(tmp_path, "import submit; submit.main(['list', '--all'])")
     assert "goodware" in _run(tmp_path, "import submit; submit.main(['show', '1'])")
 
@@ -112,3 +112,49 @@ def test_origins_are_kept_per_url(tmp_path):
     [(origins,)] = con.execute("SELECT origins FROM candidate").fetchall()
     assert json.loads(origins) == {"http://h.test/a.exe": {"reached": "seed", "source": "urlhaus"},
                                    "http://g.test/bins/b.exe": {"reached": "link", "source": "otx"}}
+
+
+def _lead(url, listed="not listed", reached=None, text=True):
+    entry = _entry(url, bazaar="Bazaar: found (CoinMiner)")
+    entry["modules"]["ExternalIntelProcessing"]["matches"].append("URLhaus URL: " + listed)
+    entry["modules"]["ExternalIntelProcessing"]["signature"] = "CoinMiner"
+    if reached:
+        entry["reached"] = reached
+    if not text:
+        entry["data"]["text"] = ""
+    return entry
+
+
+def test_known_payload_at_unlisted_url_is_recorded_without_its_file(tmp_path):
+    folder = _store(tmp_path, [_lead("http://h.test/x"), _lead("http://g.test/y", listed="listed")])
+    [(sha, size, urls, labels, urlhaus, status, reason)] = _rows(tmp_path)
+    assert (sha, size, status) == (SHA, len(FILE), "on-bazaar")
+    assert json.loads(urls) == ["http://h.test/x"]  # a URL URLhaus lists adds nothing
+    assert list(folder.iterdir()) == []  # nothing to upload: no file kept
+    out = _run(tmp_path, "import submit; submit.main(['list'])")
+    assert "hxxp://h[.]test/x" in out and "CoinMiner" in out and "1 URL(s) waiting" in out
+    assert "g[.]test" not in out
+
+
+def test_catch_all_guesses_and_bodyless_repeats(tmp_path):
+    _store(tmp_path, [_lead("http://h.test/bins/", reached="guess"),
+                      _lead("http://h.test/mozi/", reached="guess", text=False),
+                      dict(_lead("http://k.test/z/", text=False), sha256="1" * 64)])  # nothing to attach to
+    [row] = _rows(tmp_path)
+    assert json.loads(row[2]) == ["http://h.test/bins/", "http://h.test/mozi/"]
+    out = _run(tmp_path, "import submit; submit.main(['list'])")
+    assert "0 URL(s) waiting" in out and "2 guessed path(s) on catch-all hosts left out" in out
+
+
+def test_on_bazaar_files_stay_out_of_bazaar_and_unskip_back(tmp_path):
+    _store(tmp_path, [_lead("http://h.test/x")])
+    out = _run(tmp_path, """
+        import submit
+        submit.main(['skip', '1', '--reason', 'test'])
+        submit.main(['unskip', '1'])
+        from utils import Candidate
+        print('STATUS', Candidate.get().status)
+        submit.main(['yield'])
+    """)
+    assert "STATUS on-bazaar" in out
+    assert "waiting" in out and "files" not in out.split("STATUS")[1].split("URLs:")[0].split("\n")[0]

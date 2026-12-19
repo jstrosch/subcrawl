@@ -84,7 +84,7 @@ def test_listed_down_and_guess_artefacts_are_not_sent(env):
     _make(urls, origins)
     assert submit.main(["urlhaus", "1"]) == 0
     assert _sent(env) == []  # a: listed now; b: not serving; guesses: same file at several paths; known: listed
-    assert json.loads(Candidate.get().origins)["http://h.test/a"]["urlhaus"] == "listed"
+    assert json.loads(Candidate.get().origins)["http://h.test/a"]["urlhaus"] == "listed later"
 
 
 def test_single_guess_on_a_host_is_sent(env):
@@ -134,3 +134,64 @@ def test_still_serving_compares_the_file(monkeypatch):
     for status, body, want in [(200, FILE, True), (200, b"other", False), (404, FILE, False)]:
         monkeypatch.setattr(submit, "crawl_session", lambda allow_private, s=status, b=body: _Session(s, b))
         assert submit.still_serving("http://h.test/a", cand) is want
+
+
+def test_pending_takes_on_bazaar_urls_and_leaves_down_ones(env):
+    _make(["http://h.test/a", "http://h.test/gone"],
+          {"http://h.test/a": {"urlhaus": "not listed"}, "http://h.test/gone": {"urlhaus": "down"}})
+    cand = Candidate.get()
+    cand.status, cand.signature = "on-bazaar", "CoinMiner"
+    cand.save()
+    assert submit.main(["urlhaus", "--pending"]) == 0
+    assert _sent(env) == ["http://h.test/a"]
+    body = [c[1] for c in env["calls"] if c[0] == "submit"][0]
+    assert body["submission"][0]["tags"] == ["elf", "mips", "CoinMiner"]
+
+
+def test_not_serving_is_recorded_down(env):
+    _make(["http://h.test/b"], {"http://h.test/b": {"urlhaus": "not listed"}})
+    assert submit.main(["urlhaus", "1"]) == 0
+    assert json.loads(Candidate.get().origins)["http://h.test/b"]["urlhaus"] == "down"
+
+
+@pytest.fixture
+def url_env(env, monkeypatch):
+    env["bazaar"] = {"query_status": "ok", "data": [{"signature": "CoinMiner"}]}
+    real = submit.requests.post
+
+    def post(url, headers=None, timeout=None, data=None, json=None):
+        if url == submit.BAZAAR_API:
+            env["calls"].append(("bazaar", data["hash"]))
+            return _Resp(env["bazaar"])
+        return real(url, headers=headers, timeout=timeout, data=data, json=json)
+
+    monkeypatch.setattr(submit.requests, "post", post)
+    monkeypatch.setattr(submit, "fetch_once", lambda url, limit: (200, FILE) if url in env["live"] else (404, b""))
+    return env
+
+
+def test_url_sends_a_known_file_once_and_records_it(url_env):
+    assert submit.main(["urlhaus", "--url", "http://h.test/a", "--tag", "xmrig"]) == 0
+    assert _sent(url_env) == ["http://h.test/a"]
+    body = [c[1] for c in url_env["calls"] if c[0] == "submit"][0]
+    assert "CoinMiner" in body["submission"][0]["tags"] and "xmrig" in body["submission"][0]["tags"]
+    cand = Candidate.get()
+    assert cand.status == "on-bazaar" and json.loads(cand.origins)["http://h.test/a"]["urlhaus"] == "submitted"
+    url_env["calls"].clear()
+    assert submit.main(["urlhaus", "--url", "http://h.test/a"]) == 0
+    assert _sent(url_env) == []
+
+
+def test_url_refuses_unknown_files_dead_and_listed_urls(url_env):
+    url_env["bazaar"] = {"query_status": "hash_not_found"}
+    assert submit.main(["urlhaus", "--url", "http://h.test/a"]) == 1
+    assert submit.main(["urlhaus", "--url", "http://h.test/dead"]) == 1
+    url_env["listed"].add("http://h.test/x")
+    assert submit.main(["urlhaus", "--url", "http://h.test/x"]) == 0
+    assert submit.main(["urlhaus", "--url", "ftp://h.test/a"]) == 1
+    assert _sent(url_env) == [] and Candidate.select().count() == 0
+
+
+def test_url_dry_run_records_nothing(url_env):
+    assert submit.main(["urlhaus", "--url", "http://h.test/a", "--dry-run"]) == 0
+    assert _sent(url_env) == [] and Candidate.select().count() == 0
