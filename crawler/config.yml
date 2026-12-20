@@ -1,6 +1,8 @@
 crawler:
   batch_size: 250
   log_level: INFO
+  # Seconds between [HEARTBEAT] progress lines during a crawl (0 turns them off).
+  heartbeat_seconds: 60
   scan_simple_domains: False
   host_max_crawl_depth: 2
   follow_redirects: False
