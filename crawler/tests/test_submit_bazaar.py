@@ -275,3 +275,42 @@ def test_unexpected_check_answer_sends_nothing(env):
     env["answers"]["get_info"] = {"query_status": "no_api_key"}
     assert submit.main(["bazaar", SHA]) == 1
     assert _sent(env) == [] and _cand().status == "new"
+
+
+# Batch B (20 Dec): dry runs record nothing; a retried upload that meets file_already_known
+# is not claimed as ours or as someone else's; --tag is kept on the candidate.
+
+def test_dry_run_does_not_record_known(env):
+    env["answers"]["get_info"] = {"query_status": "ok"}
+    submit.main(["bazaar", SHA, "--dry-run"])
+    assert _cand().status == "new" and "upload" not in [c["kind"] for c in env["calls"]]
+
+
+def test_retried_upload_already_known_is_unconfirmed(env, monkeypatch, capsys):
+    monkeypatch.setattr(submit, "_sleep", lambda s: None)
+    real = submit.requests.post
+    first = [True]
+
+    def flaky(url, headers=None, timeout=None, data=None, files=None):
+        if files and first[0]:  # the first upload try gets a 503 (it may still have landed)
+            first[0] = False
+            return _Resp({}, status=503)
+        return real(url, headers=headers, timeout=timeout, data=data, files=files)
+    monkeypatch.setattr(submit.requests, "post", flaky)
+    env["answers"]["upload"] = {"query_status": "file_already_known"}
+    assert submit.main(["bazaar", SHA]) == 1
+    assert _cand().status == "known" and _cand().reason.startswith("unconfirmed")
+    assert "Not confirmed" in capsys.readouterr().out
+
+
+def test_already_known_without_retry_stays_known(env):
+    env["answers"]["upload"] = {"query_status": "file_already_known"}
+    submit.main(["bazaar", SHA])
+    assert _cand().status == "known" and _cand().reason == "file_already_known at upload"
+
+
+def test_tag_is_kept_on_the_candidate_but_not_on_a_dry_run(env):
+    assert submit.main(["bazaar", SHA, "--tag", "Remcos", "--dry-run"]) == 0
+    assert "Remcos" not in json.loads(_cand().tags or "[]")
+    assert submit.main(["bazaar", SHA, "--tag", "Remcos"]) == 0
+    assert "Remcos" in json.loads(_cand().tags)

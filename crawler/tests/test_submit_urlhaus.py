@@ -242,3 +242,31 @@ def test_list_groups_urls_under_their_file(env, capsys):
     out = capsys.readouterr().out.split("URLs for URLhaus")[1]
     assert out.count("[1]") == 1 and "hxxp://h[.]test/a" in out and "hxxp://h[.]test:8080/a" in out
     assert "2 URL(s) waiting" in out
+
+
+# Batch B (20 Dec): dry runs record nothing; skip --host only skips that host's URLs;
+# --tag is kept on the candidate.
+
+def test_dry_run_records_neither_listed_nor_down(env, capsys):
+    env["listed"].add("http://h.test/a")
+    _make(["http://h.test/a", "http://h.test/b"], {"http://h.test/a": {"urlhaus": "not listed"},
+                                                    "http://h.test/b": {"urlhaus": "not listed"}})
+    before = Candidate.get().origins
+    submit.main(["urlhaus", "1", "--dry-run"])
+    assert Candidate.get().origins == before
+    assert "not recorded" in capsys.readouterr().out
+
+
+def test_skip_host_only_skips_that_hosts_urls(env):
+    _make(["http://h.test/a", "http://o.test/b"], {"http://h.test/a": {"urlhaus": "not listed"},
+                                                    "http://o.test/b": {"urlhaus": "not listed"}})
+    assert submit.main(["skip", "--queue", "urlhaus", "--host", "o.test", "--reason", "probe"]) == 0
+    origins = json.loads(Candidate.get().origins)
+    assert origins["http://o.test/b"]["urlhaus"] == "skipped"
+    assert origins["http://h.test/a"]["urlhaus"] == "not listed"
+
+
+def test_urlhaus_tag_is_kept_on_the_candidate(env):
+    _make(["http://h.test/a"], {"http://h.test/a": {"urlhaus": "not listed"}})
+    assert submit.main(["urlhaus", "1", "--tag", "Mirai"]) == 0
+    assert "Mirai" in json.loads(Candidate.get().tags)
