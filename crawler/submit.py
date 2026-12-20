@@ -312,9 +312,11 @@ def cmd_status(args):
 def cmd_skip(args, cfg):
     if args.queue == "urlhaus":
         skipped = 0
+        host = resolve_host(args)  # with --host / --host-of, only that host's URLs (Josh, 20 Dec)
         for cand in select(args, cfg, ["new", "submitted", "known", ON_BAZAAR]):
             origins = json.loads(cand.origins or "{}")
-            waiting = [url for url, state in urlhaus_targets(cand) if state is None]
+            waiting = [url for url, state in urlhaus_targets(cand)
+                       if state is None and (not host or (urlparse(url).hostname or "") == host)]
             for url in waiting:
                 origins.setdefault(url, {}).update({"urlhaus": "skipped", "urlhaus_skip_reason": args.reason})
             if waiting:
@@ -386,6 +388,7 @@ RETRY_STATUSES = (502, 503, 504)
 RETRY_WAITS = (5, 15, 45)  # seconds before each retry
 PACE_SECONDS = 1.0  # minimum gap between requests, so batches don't hammer the API
 _last_request = [0.0]
+_last_retried = [False]  # did the last _post need a retry? (an upload may have landed on an earlier try)
 
 
 def _sleep(seconds):  # tests replace this
@@ -394,7 +397,9 @@ def _sleep(seconds):  # tests replace this
 
 def _post(url, key, raw=False, **kwargs):
     """POST to an abuse.ch API, paced, retrying busy answers. Retrying an upload is safe:
-    if the first try did land, MalwareBazaar answers file_already_known and nothing is sent twice."""
+    if the first try did land, MalwareBazaar answers file_already_known and nothing is sent twice.
+    The caller can't then tell its own upload from someone else's: _last_retried says a retry happened."""
+    _last_retried[0] = False
     for attempt in range(len(RETRY_WAITS) + 1):
         gap = PACE_SECONDS - (time.monotonic() - _last_request[0])
         if gap > 0:
@@ -415,6 +420,7 @@ def _post(url, key, raw=False, **kwargs):
         wait = RETRY_WAITS[attempt]
         print("abuse.ch busy (%s); retrying in %ds (%d of %d)" % (problem, wait, attempt + 1, len(RETRY_WAITS)),
               file=sys.stderr)
+        _last_retried[0] = True
         _sleep(wait)
 
 
@@ -429,6 +435,15 @@ def file_tags(cfg, cand):
     if cand.tags:
         return json.loads(cand.tags)
     return payload_tags(cfg, "", b"", (cand.file_type or "").lower()) or []
+
+
+def keep_tags(cfg, cand, extra):
+    """Store --tag values on the candidate, so later commands (urlhaus after bazaar) reuse them."""
+    tags = file_tags(cfg, cand)
+    added = [t for t in extra if t not in tags]
+    if added:
+        cand.tags = json.dumps(tags + added)
+        cand.save()
 
 
 class Refused(Exception):
@@ -512,6 +527,9 @@ def upload_one(cand, args, cfg, key):
     if known not in ("ok", "hash_not_found"):
         raise RuntimeError("MalwareBazaar answered %s to the check; nothing sent" % known)
     if known == "ok":
+        if args.dry_run:  # dry runs record nothing
+            print(cand.sha256 + " is already on MalwareBazaar (dry run: not recorded; a real run marks it known)")
+            return "known"
         cand.status, cand.reason = "known", "on MalwareBazaar before upload"
         cand.save()
         print(cand.sha256 + " is already on MalwareBazaar; marked known")
@@ -548,6 +566,7 @@ def upload_one(cand, args, cfg, key):
         print("Dry run: nothing sent.")
         return "dry run"
 
+    keep_tags(cfg, cand, args.tag)
     answer = _post(BAZAAR_API, key, data={"json_data": json.dumps(meta)},
                    files={"file": (cand.sha256, content)})
     status = answer.get("query_status", "no answer")
@@ -557,6 +576,15 @@ def upload_one(cand, args, cfg, key):
         cand.reason = "inserted " + cand.submitted_at.strftime("%Y-%m-%d %H:%M UTC")
         cand.save()
         return "inserted"
+    if status == "file_already_known" and _last_retried[0]:
+        # An earlier try may have landed before the connection failed: ours or someone else's.
+        cand.status = "known"
+        cand.reason = ("unconfirmed: file_already_known after a retried upload; our first try may have "
+                       "landed. Check the reporter on MalwareBazaar (submit.py status shows when it is public)")
+        cand.save()
+        print("Not confirmed: the upload was retried and MalwareBazaar now knows the file. It may be our "
+              "first try. Check the reporter on MalwareBazaar; submit.py status shows when it is public.")
+        return "unconfirmed"
     if status == "file_already_known":
         cand.status, cand.reason = "known", "file_already_known at upload"
         cand.save()
@@ -701,6 +729,8 @@ def urlhaus_one(cand, args, cfg, key, only=None, checked=False):
     tags = urlhaus_tags(cfg, cand, args.tag)
 
     def keep():
+        if args.dry_run:  # dry runs record nothing, not even "down" or "listed later"
+            return
         cand.origins = json.dumps(origins)
         cand.save()
 
@@ -719,13 +749,14 @@ def urlhaus_one(cand, args, cfg, key, only=None, checked=False):
             if found == "ok":
                 origin["urlhaus"] = "listed later"
                 keep()
-                print("  known %s  (URLhaus lists it now)" % defang(url))
+                print("  known %s  (URLhaus lists it now%s)" % (defang(url), "; not recorded" if args.dry_run else ""))
                 counts["listed"] += 1
                 continue
             if not still_serving(url, cand):
                 origin["urlhaus"], origin["urlhaus_checked_at"] = "down", utcnow().isoformat()
                 keep()
-                print("  down  %s  (not serving this file now; URLhaus only takes live URLs)" % defang(url))
+                print("  down  %s  (not serving this file now; URLhaus only takes live URLs%s)"
+                      % (defang(url), "; not recorded" if args.dry_run else ""))
                 counts["down"] += 1
                 continue
         body = {"anonymous": "0",
@@ -733,6 +764,7 @@ def urlhaus_one(cand, args, cfg, key, only=None, checked=False):
         if args.dry_run:
             print("  would send %s  %s" % (defang(url), json.dumps(tags)))
             continue
+        keep_tags(cfg, cand, args.tag)
         answer = _post(URLHAUS_SUBMIT_API, key, raw=True, json=body)
         text = (answer.text or "").strip()[:200]
         origin["urlhaus_answer"] = text
