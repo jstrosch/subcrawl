@@ -3,6 +3,8 @@
 
 # SubCrawl specific
 subcrawl.log.*
+# Seed lists: live malicious URLs, never committed
+crawler/urls/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

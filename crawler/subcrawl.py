@@ -12,7 +12,7 @@ import re
 import socket
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from io import BytesIO
 from multiprocessing import Pool, cpu_count
 from urllib.parse import urljoin, urlparse
@@ -26,6 +26,7 @@ from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
 from processing import *
 from storage import *
+from utils.heartbeat import Heartbeat
 from utils.safe_http import crawl_session, vetted_address
 from utils import (SubCrawlBanner, SubCrawlColors, SubCrawlHelpers,
                    SubCrawlLogger, SubCrawlLoggerLevels)
@@ -268,28 +269,36 @@ def main(argv):
                                 source_label(host_sources.get(domain), default_source)))
 
     new_payloads = set()  # files MalwareBazaar lacked, for the closing line
-    # batch defines amount of domains to scan before calling storage modules
-    for batch_urls in chunks(list_of_domains,
-                             SubCrawlHelpers.get_config(global_cfg, "crawler",
-                                                        "batch_size")):
-        scrape_data = []  # result data of url scraping
-        final_crawl_pages = set()
-        result_dicts = process_pool.map(scrape_manager, batch_urls)
+    batch_size = SubCrawlHelpers.get_config(global_cfg, "crawler", "batch_size")
+    heartbeat = Heartbeat(lambda line: logger.info(line),
+                          int((global_cfg.get("crawler") or {}).get("heartbeat_seconds", 60) or 0),
+                          len(list_of_domains), -(-len(list_of_domains) // batch_size))
+    try:
+        # batch defines amount of domains to scan before calling storage modules
+        for batch_urls in chunks(list_of_domains, batch_size):
+            heartbeat.batch += 1
+            scrape_data = []  # result data of url scraping
+            final_crawl_pages = set()
+            futures = [process_pool.submit(scrape_manager, d) for d in batch_urls]
+            heartbeat.start()  # after the first submit: the workers exist by now
 
-        original = dict()
-        for result in result_dicts:
-            merge(original, result, strategy=Strategy.ADDITIVE)
+            original = dict()
+            for future in as_completed(futures):
+                merge(original, future.result(), strategy=Strategy.ADDITIVE)
+                heartbeat.host_done()
 
-        scrape_data = original["scrape_data"] if "scrape_data" in original \
-            else dict()
-        crawl_pages = set(original["crawl_pages"]) if "crawl_pages" in \
-            original else set()
-        final_crawl_pages.update(crawl_pages)
+            scrape_data = original["scrape_data"] if "scrape_data" in original \
+                else dict()
+            crawl_pages = set(original["crawl_pages"]) if "crawl_pages" in \
+                original else set()
+            final_crawl_pages.update(crawl_pages)
 
-        for s_module in storage_modules:
-            s_module.store_result(scrape_data)
-        new_payloads.update(e.get("sha256") for entries in scrape_data.values() for e in entries
-                            if bazaar_state(e.get("modules") or {}) == "new")
+            for s_module in storage_modules:
+                s_module.store_result(scrape_data)
+            new_payloads.update(e.get("sha256") for entries in scrape_data.values() for e in entries
+                                if bazaar_state(e.get("modules") or {}) == "new")
+    finally:
+        heartbeat.stop()
 
     if not any(type(m).__name__ == "ExternalIntelProcessing" for m in processing_modules):
         pass  # no MalwareBazaar lookups this run, so nothing to say about new files
