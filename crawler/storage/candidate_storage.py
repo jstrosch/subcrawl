@@ -57,12 +57,17 @@ class CandidateStorage(DefaultStorage):
             return None
         sha256 = entry.get("sha256")
         cand = Candidate.get_or_none(Candidate.sha256 == sha256)
-        text = (entry.get("data") or {}).get("text")
-        if text:
-            content = base64.b64decode(text)
+        data = entry.get("data") or {}
+        content = None
+        if data.get("file"):  # saved by the worker during the crawl
+            with open(data["file"], "rb") as f:
+                content = f.read()
+        elif data.get("text"):
+            content = base64.b64decode(data["text"])
+        if content is not None:
             if SubCrawlHelpers.get_sha256(content) != sha256:
                 raise ValueError("content doesn't match its recorded SHA-256")
-        elif cand is None:
+        elif cand is None and (new_file or not entry.get("size")):
             return None  # a repeat stored without its body, and nothing to attach it to
         url = entry["url"]
         origin = {"reached": entry.get("reached") or "unknown", "source": entry.get("source") or "unknown"}
@@ -83,7 +88,7 @@ class CandidateStorage(DefaultStorage):
 
         modules = entry["modules"]
         intel = modules.get("ExternalIntelProcessing") or {}
-        fields = dict(sha256=sha256, file_type=entry.get("content_type"), size=len(content),
+        fields = dict(sha256=sha256, file_type=entry.get("content_type"), size=len(content) if content is not None else entry.get("size"),
                       urls=json.dumps([url]), labels=json.dumps(self._labels(modules)),
                       urlhaus=self._urlhaus(intel), tags=json.dumps(intel.get("tags") or []),
                       origins=json.dumps({url: origin}))

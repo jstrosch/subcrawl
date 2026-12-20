@@ -7,12 +7,14 @@ import inspect
 import io
 import ipaddress
 import json
+import logging
 import os
 import re
 import socket
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from io import BytesIO
 from multiprocessing import Pool, cpu_count
 from urllib.parse import urljoin, urlparse
@@ -120,6 +122,9 @@ def main(argv):
             logger.info("[ENGINE] Loaded storage module: " + storage_module)
         except Exception as e:
             logger.error("[ENGINE] Error loading storage module: " + storage_module)
+    if any(type(m).__name__ == "CandidateStorage" for m in storage_modules):
+        # Workers then write files MalwareBazaar lacks straight to the candidates folder.
+        global_cfg.setdefault("candidates", {})["collect"] = True
 
     str_processing_modules = list()
     if options.processing_modules:
@@ -279,13 +284,21 @@ def main(argv):
             heartbeat.batch += 1
             scrape_data = []  # result data of url scraping
             final_crawl_pages = set()
-            futures = [process_pool.submit(scrape_manager, d) for d in batch_urls]
+            pending = {process_pool.submit(scrape_manager, d) for d in batch_urls}
             heartbeat.start()  # after the first submit: the workers exist by now
 
             original = dict()
-            for future in as_completed(futures):
-                merge(original, future.result(), strategy=Strategy.ADDITIVE)
-                heartbeat.host_done()
+            while pending:
+                done, pending = wait(pending, timeout=WATCHDOG_SECONDS, return_when=FIRST_COMPLETED)
+                try:
+                    for future in done:
+                        merge(original, future.result(), strategy=Strategy.ADDITIVE)
+                        heartbeat.host_done()
+                except BrokenProcessPool:  # Python noticed the dead worker first
+                    abort_crawl(original, dead_workers(process_pool) or ["?"], len(pending) + 1)
+                dead = dead_workers(process_pool) if pending else []
+                if dead:
+                    abort_crawl(original, dead, len(pending))
 
             scrape_data = original["scrape_data"] if "scrape_data" in original \
                 else dict()
@@ -309,6 +322,38 @@ def main(argv):
         logger.info("[RESULT] No new files for MalwareBazaar this run")
     elapsed = datetime.datetime.now() - start_time
     logger.info("Execution time (D:H:M:S): %02d:%02d:%02d:%02d" % (elapsed.days, elapsed.seconds // 3600, elapsed.seconds // 60 % 60, elapsed.seconds % 60))
+    # Results are stored: end the workers and exit, rather than wait on them at exit.
+    stop_workers(process_pool)
+    flush_and_exit(0)
+
+
+WATCHDOG_SECONDS = 30  # how often the main process checks that every worker is alive
+
+
+def abort_crawl(partial, dead, unfinished):
+    """A worker died, so the pool can't finish: store what this batch has, say why, exit 3."""
+    logger.error("[ENGINE] worker process(es) %s died (out of memory?); %d host(s) of this batch "
+                 "unfinished. Storing what was collected and stopping. Check: dmesg -T | grep -i oom"
+                 % (", ".join(map(str, dead)), unfinished))
+    try:
+        scrape_data = partial.get("scrape_data") or dict()
+        for s_module in storage_modules:
+            s_module.store_result(scrape_data)
+    except Exception as e:
+        logger.error("[ENGINE] storing the partial batch failed: " + str(e))
+    stop_workers(process_pool)
+    flush_and_exit(3)
+
+
+def flush_and_exit(code):
+    """os._exit skips Python's own flushing: do it first, or piped print() output is lost."""
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            pass
+    os._exit(code)
 
     # endregion
 
@@ -452,12 +497,13 @@ def scrape(start_url, s_data, depth=0):
                 title = None
                 bs = None
                 content_magic = "NONE"
-                try:
-                    bs = BeautifulSoup(str(content), "html.parser")
-                    title = bs.find('title')
-                except:
-                    bs = None
                 content_magic = magic.from_buffer(content).lower()
+                if is_markup(content_magic, content):  # never parse binaries: str() of 25 MB is huge
+                    try:
+                        bs = BeautifulSoup(str(content), "html.parser")
+                        title = bs.find('title')
+                    except Exception:
+                        bs = None
                 module_results = {}
                 listing = is_listing(title, bs, process_cfg)
                 if listing:
@@ -489,23 +535,28 @@ def scrape(start_url, s_data, depth=0):
                     except Exception as e:
                         logger.debug("[ENGINE] summary line: " + str(e))
 
-                title = bs.select_one('title')
+                title = bs.select_one('title') if bs is not None else None
                 if title:
                     title = title.string
 
-                try:
-                    text = base64.b64encode(content).decode('utf-8', errors='ignore')
-                except Exception as e:
-                    logger.error("[ENGINE] " + str(e))
+                sha256 = SubCrawlHelpers.get_sha256(content)
+                # Bodies don't travel (unless keep_body_max allows): a file MalwareBazaar lacks
+                # is written to the samples folder now, and only its path travels (holding every
+                # body until the batch was stored ran the VM out of memory).
+                keep_max = int(process_cfg["crawler"].get("keep_body_max", 0) or 0)
+                text = base64.b64encode(content).decode("ascii") if len(content) <= keep_max else ""
+                saved = save_new_file(sha256, content, module_results)
 
                 scrape_entry = {
                     'scraped_on': datetime.datetime.now().isoformat(),
-                    'sha256': SubCrawlHelpers.get_sha256(content),
+                    'sha256': sha256,
+                    'size': len(content),
                     'url': start_url,
                     'content_type': content_magic,
                     'signature': signature,
                     'data': {
                         'text': text,
+                        'file': saved,
                         'title': title,
                         'resp': {
                             'headers': dict(resp.headers) if resp else '',
@@ -528,6 +579,45 @@ def scrape(start_url, s_data, depth=0):
         logger.debug("[ENGINE] " + str(e))
 
     return {"crawl_pages": crawl_pages, "scrape_data": json.dumps(scrape_domain)}
+
+
+PARSE_MAX = 5 * 1024 * 1024  # larger markup isn't parsed for links or a title
+
+
+def is_markup(content_magic, content):
+    """Worth parsing as HTML: text-like and not too big."""
+    return len(content) <= PARSE_MAX and any(k in content_magic for k in ("text", "html", "xml", "empty"))
+
+
+def save_new_file(sha256, content, module_results):
+    """In a worker: write a file MalwareBazaar lacks straight to the candidates folder
+    (when CandidateStorage is on) and return its path, so the body never travels."""
+    cand = process_cfg.get("candidates") or {}
+    if not cand.get("collect") or bazaar_state(module_results) != "new":
+        return None
+    folder = os.path.abspath(cand.get("folder") or "samples")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        return SubCrawlHelpers.save_sample(folder, sha256, content)
+    except Exception as e:
+        logger.error("[ENGINE] could not save " + sha256[:12] + ": " + str(e))
+        return None
+
+
+def dead_workers(pool):
+    """Workers that have exited (killed by the kernel when memory runs out, say)."""
+    return [p.pid for p in list((getattr(pool, "_processes", None) or {}).values())
+            if p.exitcode is not None]
+
+
+def stop_workers(pool):
+    """End every worker without waiting on them: a dead worker can leave the others
+    blocked on a lock forever, and a normal shutdown would wait with them."""
+    for p in list((getattr(pool, "_processes", None) or {}).values()):
+        try:
+            p.kill()
+        except Exception:
+            pass
 
 
 def bazaar_state(module_results):

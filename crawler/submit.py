@@ -164,7 +164,24 @@ def cmd_list(args, cfg):
         print("  none" + ("" if args.all else " waiting for review"))
     print("\nURLs for URLhaus")
     list_urls(args, cfg)
+    orphans = orphan_files(cfg)
+    if orphans:
+        print("\n%d file(s) in the samples folder have no candidate (a crawl stopped before storing "
+              "its batch). Re-crawl their hosts, or add one by hand (submit.py add --help):" % len(orphans))
+        for name in orphans[:10]:
+            print("  " + name)
     return 0
+
+
+def orphan_files(cfg):
+    """Samples a crawl worker saved whose batch was never stored, so no candidate points to them."""
+    folder = os.path.abspath((cfg.get("candidates") or {}).get("folder") or "samples")
+    try:
+        names = {n for n in os.listdir(folder) if re.fullmatch(r"[0-9a-f]{64}", n)}
+    except OSError:
+        return []
+    known = {c.sha256 for c in Candidate.select(Candidate.sha256)}
+    return sorted(names - known)
 
 
 def list_urls(args, cfg):

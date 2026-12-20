@@ -16,6 +16,10 @@ crawler:
   delay_execution_time: 0
   http_download_timeout: 60
   http_max_size: 26214400
+  # Bodies are checked in the worker, then dropped: new payload files are saved to
+  # samples/ there, and every URL keeps its record (hash, type, headers, matches).
+  # Raise only for Elastic's archive_response_content (bodies up to this size travel).
+  keep_body_max: 0
   # Seconds between requests to the same host.
   per_host_delay: 1
   # Never crawl loopback, private or other non-public addresses (--allow-private overrides).
@@ -116,7 +120,7 @@ elasticsearch:
   url: https://localhost:9200
   ca_cert: ""  # path to the cluster's http_ca.crt; empty uses the system trust store
   index: subcrawl
-  archive_response_content: False
+  archive_response_content: False  # bodies over crawler.keep_body_max are archived empty
   archive_log_location: "log/"
 external_intel:
     # VirusTotal key: VIRUSTOTAL_API_KEY in .env (not here).
