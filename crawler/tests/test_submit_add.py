@@ -85,7 +85,7 @@ def test_upload_of_added_file_uses_the_source_as_comment(env):
     assert len(sent) == 1
     meta = json.loads(sent[0]["data"]["json_data"])
     assert meta["delivery_method"] == "other"
-    assert meta["context"]["comment"] == "stage 2 of a PS loader; #subcrawl"
+    assert meta["context"]["comment"] == "stage 2 of a PS loader"  # names no tool
     assert meta["tags"] == ["exe", "Remcos", "RAT"]
     assert not [c for c in env["calls"] if c["kind"] == "url"]  # no URL, no URLhaus lookup
 
@@ -110,7 +110,7 @@ def test_source_is_kept_when_a_url_is_given(env):
     assert submit.main(["bazaar", str(cand.id)]) == 0
     meta = json.loads([c for c in env["calls"] if c["kind"] == "upload"][0]["data"]["json_data"])
     assert meta["delivery_method"] == "web_download"
-    assert meta["context"]["comment"] == "from a loader; Found at hxxp://h[.]test/a.ps1 by #subcrawl"
+    assert meta["context"]["comment"] == "from a loader; Found at hxxp://h[.]test/a.ps1"
 
 
 def test_list_shows_the_source_in_place_of_a_url(env, capsys):

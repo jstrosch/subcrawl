@@ -534,13 +534,11 @@ def upload_one(cand, args, cfg, key):
             tags.append(tag)
     # A file added by hand carries its --source note; send it with or without a URL.
     sources = [label.partition(": ")[2] for label in json.loads(cand.labels) if label.startswith("Source: ")]
-    if urls:
-        meta = {"anonymous": 0, "tags": tags, "delivery_method": "web_download",
-                "context": {"comment": "; ".join(sources + ["Found at " + ", ".join(defang(u) for u in urls)
-                                                            + " by #subcrawl"])}}
-    else:
-        meta = {"anonymous": 0, "tags": tags, "delivery_method": "other",
-                "context": {"comment": "; ".join(sources + ["#subcrawl"])}}
+    # The comment names no tool (Josh, 20 Dec): only the source note and where the file was found.
+    where = ["Found at " + ", ".join(defang(u) for u in urls)] if urls else []
+    meta = {"anonymous": 0, "tags": tags, "delivery_method": "web_download" if urls else "other"}
+    if sources + where:
+        meta["context"] = {"comment": "; ".join(sources + where)}
     if references:
         meta["references"] = {"urlhaus": references}
 
