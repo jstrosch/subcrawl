@@ -84,7 +84,7 @@ def initialize():
         print('[!] Error loading configuration file, engine could not start')
         sys.exit(0)
 
-    logger = SubCrawlLogger("subcrawl.log", "SubCrawl",
+    logger = SubCrawlLogger(os.environ.get("SUBCRAWL_LOG", "subcrawl.log"), "SubCrawl",
                             SubCrawlLoggerLevels[SubCrawlHelpers.get_config(
                              global_cfg, 'crawler',
                              'log_level').upper()].value).get_logger()
