@@ -289,6 +289,7 @@ def test_identical_listings_never_stop_guessing(engine, site):
 
 
 def test_by_default_every_guess_is_tried(engine, site):
+    engine.process_cfg["crawler"]["keep_body_max"] = 1000000  # bodies travel, so repeats can be stripped
     page = b"<html><head><title>Parked</title></head><body>hi</body></html>"
     for path in ("/bins/", "/files/", "/x86/"):
         site.pages[path] = page
