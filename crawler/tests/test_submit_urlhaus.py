@@ -216,3 +216,29 @@ def test_skip_queue_bazaar_needs_no_filter(env):
     _make(["http://h.test/a"], {})
     assert submit.main(["skip", "--queue", "bazaar", "--reason", "not sending"]) == 0
     assert Candidate.get().status == "skipped"
+
+
+def test_answer_other_than_inserted_stays_waiting(env, monkeypatch, capsys):
+    _make(["http://h.test/a"], {"http://h.test/a": {"urlhaus": "not listed"}})
+    real = submit.requests.post
+
+    def post(url, headers=None, timeout=None, data=None, json=None):
+        if url == submit.URLHAUS_SUBMIT_API:
+            return _Resp(None, text="invalid_url")
+        return real(url, headers=headers, timeout=timeout, data=data, json=json)
+
+    monkeypatch.setattr(submit.requests, "post", post)
+    assert submit.main(["urlhaus", "1"]) == 1
+    origin = json.loads(Candidate.get().origins)["http://h.test/a"]
+    assert origin["urlhaus"] == "not listed" and origin["urlhaus_answer"] == "invalid_url"
+    assert "NOT TAKEN" in capsys.readouterr().out
+
+
+def test_list_groups_urls_under_their_file(env, capsys):
+    _make(["http://h.test/a", "http://h.test:8080/a"],
+          {"http://h.test/a": {"urlhaus": "not listed", "reached": "link"},
+           "http://h.test:8080/a": {"urlhaus": "not listed", "reached": "link"}})
+    assert submit.main(["list"]) == 0
+    out = capsys.readouterr().out.split("URLs for URLhaus")[1]
+    assert out.count("[1]") == 1 and "hxxp://h[.]test/a" in out and "hxxp://h[.]test:8080/a" in out
+    assert "2 URL(s) waiting" in out
