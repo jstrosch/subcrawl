@@ -71,10 +71,13 @@ def test_crawl_finds_open_directory_payload_and_yara_hit(fake_site, tmp_path):
          "-p", "PayloadProcessing,YARAProcessing", "-s", "ConsoleStorage",
          "--allow-private"],
         cwd=CRAWLER_DIR, capture_output=True, text=True, timeout=180,
+        # The image's code folder is read-only; the log goes where SUBCRAWL_LOG says.
+        env={**os.environ, "SUBCRAWL_LOG": str(tmp_path / "subcrawl.log")},
     )
     output = result.stdout + result.stderr
 
     assert result.returncode == 0, output
+    assert "Loaded processing module: YARAProcessing" in (tmp_path / "subcrawl.log").read_text()
     assert "Loaded processing module: PayloadProcessing" in output
     assert "Loaded processing module: YARAProcessing" in output
     # The open directory was followed to the file it lists.
