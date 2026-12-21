@@ -6,3 +6,5 @@
 certs/
 # Saved samples never go into the image.
 samples/
+# Private YARA rules never go into the image.
+rules-private/

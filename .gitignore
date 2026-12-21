@@ -115,6 +115,8 @@ celerybeat.pid
 *.swp
 # Saved samples (live malware) are never committed.
 crawler/samples/
+# Private YARA rules are never committed.
+rules-private/
 .venv
 env/
 venv/

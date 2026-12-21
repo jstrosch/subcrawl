@@ -1,3 +1,14 @@
+# YARA: every .yar/.yara file under each folder (subfolders included) is loaded.
+# report: name (the rule name), generic ("private_rule", no name) or off (runs, not reported).
+# Private folders default to generic. Storage modules store whatever is reported,
+# so a private folder set to name sends rule names to every storage (Elastic, MISP).
+yara:
+  match_timeout: 10                # seconds per body; a timeout counts as no match
+  folders:
+    - path: yara-rules             # the public rules in the image
+    - path: /subcrawl/rules-private  # host folder SUBCRAWL_RULES_DIR, mounted read-only
+      private: true
+      report: generic
 crawler:
   batch_size: 250
   log_level: INFO
@@ -9,7 +20,6 @@ crawler:
   download_dir: samples/
   tmp_dir: tmp/
   save_payload_content: False
-  yara_rules: yara-rules/combined-rules.yar
   logos_path: utils/logos/
   tag_line: ~~ Harvesting the Open Web ~~
   http_request_timeout: 10
