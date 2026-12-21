@@ -192,7 +192,9 @@ to notifies the attacker when the webshell becomes active
 Sample output:
 ![Yara processing output](images/yara-output.png)
 
-To add additional YARA rules, you can add .YAR files to the *yara-rules* folder, and then include the rule file by adding an *include* statement to *combined-rules.yar*.
+To add YARA rules, put .yar or .yara files anywhere under the *yara-rules* folder (subfolders included); every file is loaded. Rules are matched against the raw response bytes, and can use three external variables: `file_type` (libmagic text, lower case), `is_payload` and `url`, for example `condition: is_payload and file_type contains "elf"`.
+
+Rules you don't want in the repository go in a separate host folder (`SUBCRAWL_RULES_DIR` in *.env*, for example */srv/subcrawl-rules*; default *crawler/rules-private*, which git and the Docker build ignore), mounted read-only into the container; the files must be readable by UID 1500. The `yara:` section in *config.yml* lists the folders and, per folder, what a hit reports: `name` (the rule name), `generic` (*private_rule*, the default for private folders) or `off`. Storage modules store whatever is reported, so a private folder set to `name` sends its rule names to every enabled storage module, Elastic and MISP included. A file that fails to compile or can't be read is named in the log at start and skipped.
 
 #### ClamAV
 

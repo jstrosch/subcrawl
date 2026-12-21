@@ -17,6 +17,10 @@ services:
       # Upload candidates (payloads MalwareBazaar lacked). Set SUBCRAWL_SAMPLES_DIR
       # in .env to a no-execute disk, e.g. /srv/samples on the crawler VM.
       - "${SUBCRAWL_SAMPLES_DIR:-./samples}:/subcrawl/samples"
+      # Private YARA rules, never in git or the image (both ignore rules-private/).
+      # Set SUBCRAWL_RULES_DIR in .env to keep them outside the repo, e.g.
+      # /srv/subcrawl-rules on the crawler VM. Must be readable by UID 1500.
+      - "${SUBCRAWL_RULES_DIR:-./rules-private}:/subcrawl/rules-private:ro"
     depends_on:
       - "kafka"
   
